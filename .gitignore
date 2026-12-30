@@ -1,0 +1,36 @@
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+*.spec
+
+# Tooling caches
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Local runtime data & secrets (must stay outside repo)
+.env
+.env.*
+*.db
+*.sqlite
+*.sqlite3
+logs/
+tmp/
+scratch/
+
+# Local planning & prompt scratch files
+chat_prompt.MD
+implementation.md
+implementation_old.txt

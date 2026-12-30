@@ -1,0 +1,119 @@
+"""Validated application settings and runtime directory resolution."""
+
+from __future__ import annotations
+
+import json
+import os
+from importlib import resources
+from pathlib import Path
+from typing import Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+LanguageChoice = Literal["Tanglish", "Tamil", "English"]
+ProviderChoice = Literal["local_commands", "ollama", "gemini", "openai", "chatgpt_plan"]
+MonitoringModeChoice = Literal["off", "basic", "smart", "intelligent"]
+
+
+def get_runtime_data_dir() -> Path:
+    """Return the writable runtime directory outside the source tree."""
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if local_app_data:
+        return Path(local_app_data) / "SHRI"
+    return Path.home() / ".local" / "share" / "SHRI"
+
+
+def load_default_settings_dict() -> dict[str, object]:
+    """Load default settings from packaged defaults.json."""
+    text = resources.files("shri.config").joinpath("defaults.json").read_text(encoding="utf-8")
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("defaults.json must contain a JSON object")
+    return data
+
+
+class Settings(BaseModel):
+    """Validated user configuration for SHRI."""
+
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+
+    owner: str = Field(min_length=1, max_length=80)
+    assistant: str = Field(min_length=1, max_length=80)
+    timezone: str = "Asia/Kolkata"
+    language: LanguageChoice = "Tanglish"
+    provider: ProviderChoice = "local_commands"
+    paid_api_enabled: bool = False
+    cloud_fallback: bool = False
+    microphone_muted: bool = True
+    wake_word_enabled: bool = False
+    monitoring_mode: MonitoringModeChoice = "off"
+    monitoring_session_minutes: int = Field(default=15, ge=1, le=120)
+    capture_interval_seconds: int = Field(default=2, ge=1, le=60)
+    save_screen_content: bool = False
+    save_chat_history: bool = False
+    approved_folders: list[str] = Field(default_factory=list)
+    launch_at_login: bool = False
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError(f"Unknown timezone: {value}") from exc
+        return value
+
+    @model_validator(mode="after")
+    def validate_combinations(self) -> Settings:
+        if self.cloud_fallback and not self.paid_api_enabled:
+            raise ValueError("cloud_fallback requires paid_api_enabled=true")
+        if self.provider in ("gemini", "openai") and not self.paid_api_enabled:
+            raise ValueError(f"provider '{self.provider}' requires paid_api_enabled=true")
+        return self
+
+    def with_startup_safety(self) -> Settings:
+        """Return a copy enforcing safe startup defaults (mic muted, monitoring off)."""
+        return self.model_copy(update={"microphone_muted": True, "monitoring_mode": "off"})
+
+
+class SettingsStore:
+    """Loads, validates, persists, and resets settings JSON."""
+
+    def __init__(self, path: Path | None = None) -> None:
+        self._path = path or (get_runtime_data_dir() / "settings.json")
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    def load(self) -> Settings:
+        """Load settings from disk, creating defaults if missing."""
+        defaults = load_default_settings_dict()
+        if not self._path.exists():
+            settings = Settings.model_validate(defaults)
+            self.save(settings)
+            return settings.with_startup_safety()
+
+        raw = json.loads(self._path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("settings.json must contain a JSON object")
+        merged = {**defaults, **raw}
+        settings = Settings.model_validate(merged)
+        return settings.with_startup_safety()
+
+    def save(self, settings: Settings) -> None:
+        """Persist validated settings to disk atomically."""
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = self._path.with_suffix(".tmp")
+        tmp_path.write_text(
+            json.dumps(settings.model_dump(mode="json"), indent=2) + "\n",
+            encoding="utf-8",
+        )
+        tmp_path.replace(self._path)
+
+    def reset(self) -> Settings:
+        """Reset settings to defaults and persist them."""
+        settings = Settings.model_validate(load_default_settings_dict())
+        self.save(settings)
+        return settings

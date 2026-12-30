@@ -1,0 +1,18 @@
+{
+  "owner": "Nithish",
+  "assistant": "Shri",
+  "timezone": "Asia/Kolkata",
+  "language": "Tanglish",
+  "provider": "local_commands",
+  "paid_api_enabled": false,
+  "cloud_fallback": false,
+  "microphone_muted": true,
+  "wake_word_enabled": false,
+  "monitoring_mode": "off",
+  "monitoring_session_minutes": 15,
+  "capture_interval_seconds": 2,
+  "save_screen_content": false,
+  "save_chat_history": false,
+  "approved_folders": [],
+  "launch_at_login": false
+}
