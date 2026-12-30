@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import type { AssistantStateName } from "../bridge/contracts";
 
-const BAR_COUNT = 29;
+const BAR_COUNT = 33;
 const CENTER = Math.floor(BAR_COUNT / 2);
 
 export const Waveform: React.FC<{
@@ -40,8 +40,8 @@ export const Waveform: React.FC<{
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
-        gap: 4.5,
-        height: 44,
+        gap: 5,
+        height: 50,
         padding: "0 8px",
       }}
     >
@@ -51,31 +51,40 @@ export const Waveform: React.FC<{
 
         let height = 4;
         if (micMuted && !isSpeaking && !isThinking) {
-          height = 4;
+          height = Math.max(4, 4 + 6 * envelope);
         } else if (isListening || isSpeaking) {
-          const base = 6 + activeLevel * 32;
-          const wave = reducedMotion ? 0.65 : 0.55 + 0.45 * Math.sin(phase * 1.9 - dist * 4.2);
-          height = Math.max(4, Math.min(40, base * envelope * wave + 3));
+          const base = 24 + activeLevel * 26;
+          const wave = reducedMotion ? 0.85 : 0.65 + 0.35 * Math.sin(phase * 1.9 - dist * 4.2);
+          height = Math.max(4, Math.min(48, base * envelope * wave + 3));
         } else if (isThinking) {
-          const wave = reducedMotion ? 0.5 : 0.5 + 0.5 * Math.sin(phase * 1.5 - i * 0.4);
-          height = Math.max(4, 5 + 14 * envelope * wave);
+          const wave = reducedMotion ? 0.55 : 0.5 + 0.5 * Math.sin(phase * 1.5 - i * 0.4);
+          height = Math.max(4, 6 + 18 * envelope * wave);
         } else {
           // Idle: subtle quiet silhouette
-          height = Math.max(4, 4 + 8 * envelope);
+          height = Math.max(4, 4 + 10 * envelope);
         }
 
         const t = i / (BAR_COUNT - 1);
-        const color = t < 0.5 ? "var(--accent-primary)" : "var(--accent-secondary)";
+        const color =
+          t < 0.35
+            ? "var(--accent-primary)"
+            : t > 0.65
+              ? "var(--accent-secondary)"
+              : "linear-gradient(180deg, var(--accent-secondary) 0%, var(--accent-primary) 100%)";
 
         return (
           <span
             key={i}
             style={{
-              width: 3,
+              width: 3.5,
               height,
               borderRadius: 999,
               background: color,
-              opacity: micMuted && !isSpeaking && !isThinking ? 0.35 : 0.85 + 0.15 * envelope,
+              boxShadow:
+                (isListening || isSpeaking) && envelope > 0.35
+                  ? "0 0 10px var(--accent-glow)"
+                  : "none",
+              opacity: micMuted && !isSpeaking && !isThinking ? 0.45 : 0.88 + 0.12 * envelope,
               transition: reducedMotion ? "none" : "height 90ms linear",
             }}
           />

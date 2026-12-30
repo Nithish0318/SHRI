@@ -5,11 +5,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
 
-from shri.application.execute_tool import ApprovalCallback, ToolExecutor
-from shri.core.models import UserRequest
+from shri.application.execute_tool import ToolExecutor
+from shri.core.models import RequestOrigin, UserRequest
 from shri.core.ports import Clock, NoteRepository, ReminderRepository, SystemClock
+from shri.security.permission_manager import ApprovalCallback
 
 _IN_MINUTES_RE = re.compile(r"\bin\s+(\d+)\s*(?:min|mins|minute|minutes)\b", re.IGNORECASE)
 _IN_HOURS_RE = re.compile(r"\bin\s+(\d+)\s*(?:hr|hrs|hour|hours)\b", re.IGNORECASE)
@@ -17,10 +19,13 @@ _CLOCK_TIME_RE = re.compile(r"\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", re.IG
 _HTTP_URL_RE = re.compile(r"https?://[^\s]+", re.IGNORECASE)
 _SITE_SHORTCUTS: dict[str, str] = {
     "youtube": "https://www.youtube.com",
+    "you tube": "https://www.youtube.com",
     "google": "https://www.google.com",
     "github": "https://github.com",
     "gmail": "https://mail.google.com",
+    "chatgpt": "https://chatgpt.com",
 }
+_DOMAIN_RE = re.compile(r"\b([a-z0-9-]+\.(?:com|org|net|io|dev|in|ai))(?:/[^\s]*)?", re.IGNORECASE)
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,6 +72,7 @@ class RequestHandler:
 
         raw = request.text.strip()
         lower = raw.lower()
+        is_explicit_user = request.origin in (RequestOrigin.TYPED, RequestOrigin.SPOKEN)
 
         if not raw:
             return CommandResponse(
@@ -79,14 +85,22 @@ class RequestHandler:
             return CommandResponse(
                 request_id=request.request_id,
                 reply_text=(
-                    "Local commands: 'time', 'status', 'open calculator', "
-                    "'open notepad', 'note <text>', 'notes', "
-                    "'remind <message> in <N> minutes', 'reminders'."
+                    "Local commands: 'time', 'date', 'status', 'open chrome', "
+                    "'open youtube', 'increase volume', 'play'/'pause', "
+                    "'read clipboard', 'note <text>', 'remind <msg> in <N> minutes'."
                 ),
                 handled_locally=True,
             )
 
-        if lower in {"time", "neram", "what time is it", "time enna"}:
+        if lower in {
+            "time",
+            "neram",
+            "what time is it",
+            "time enna",
+            "date",
+            "what is the date",
+            "today's date",
+        }:
             tz = ZoneInfo(self._timezone_name)
             local_now = self._clock.now().astimezone(tz)
             return CommandResponse(
@@ -98,7 +112,7 @@ class RequestHandler:
                 handled_locally=True,
             )
 
-        if lower in {"status", "system status"}:
+        if lower in {"status", "system status", "check battery", "cpu", "ram"}:
             res = self._tool_executor.execute_request(
                 request_id=request.request_id,
                 source=request.origin.value,
@@ -106,6 +120,96 @@ class RequestHandler:
                 raw_args={},
                 cancellation=request.cancellation,
                 approval_callback=approval_callback,
+                explicit_user_request=is_explicit_user,
+            )
+            return CommandResponse(
+                request_id=request.request_id,
+                reply_text=res.summary,
+                handled_locally=True,
+            )
+
+        # Volume control (Level 1)
+        vol_args = self._match_volume_control(lower)
+        if vol_args is not None:
+            res = self._tool_executor.execute_request(
+                request_id=request.request_id,
+                source=request.origin.value,
+                tool_name="volume_control",
+                raw_args=vol_args,
+                cancellation=request.cancellation,
+                approval_callback=approval_callback,
+                explicit_user_request=is_explicit_user,
+            )
+            return CommandResponse(
+                request_id=request.request_id,
+                reply_text=res.summary,
+                handled_locally=True,
+            )
+
+        # Media control (Level 1)
+        media_action = self._match_media_control(lower)
+        if media_action is not None:
+            res = self._tool_executor.execute_request(
+                request_id=request.request_id,
+                source=request.origin.value,
+                tool_name="media_control",
+                raw_args={"action": media_action},
+                cancellation=request.cancellation,
+                approval_callback=approval_callback,
+                explicit_user_request=is_explicit_user,
+            )
+            return CommandResponse(
+                request_id=request.request_id,
+                reply_text=res.summary,
+                handled_locally=True,
+            )
+
+        # Clipboard read (Level 2)
+        if lower in {"read clipboard", "read my clipboard", "what is on my clipboard", "clipboard"}:
+            res = self._tool_executor.execute_request(
+                request_id=request.request_id,
+                source=request.origin.value,
+                tool_name="read_clipboard",
+                raw_args={},
+                cancellation=request.cancellation,
+                approval_callback=approval_callback,
+                explicit_user_request=is_explicit_user,
+            )
+            return CommandResponse(
+                request_id=request.request_id,
+                reply_text=res.summary,
+                handled_locally=True,
+            )
+
+        # File search in approved directories (Level 1)
+        search_file_q = self._match_search_files(raw, lower)
+        if search_file_q is not None:
+            res = self._tool_executor.execute_request(
+                request_id=request.request_id,
+                source=request.origin.value,
+                tool_name="search_files",
+                raw_args={"query": search_file_q},
+                cancellation=request.cancellation,
+                approval_callback=approval_callback,
+                explicit_user_request=is_explicit_user,
+            )
+            return CommandResponse(
+                request_id=request.request_id,
+                reply_text=res.summary,
+                handled_locally=True,
+            )
+
+        # Window control (Level 1 for minimize/maximize/focus, Level 2 for close)
+        win_args = self._match_window_control(raw, lower)
+        if win_args is not None:
+            res = self._tool_executor.execute_request(
+                request_id=request.request_id,
+                source=request.origin.value,
+                tool_name="window_control",
+                raw_args=win_args,
+                cancellation=request.cancellation,
+                approval_callback=approval_callback,
+                explicit_user_request=is_explicit_user,
             )
             return CommandResponse(
                 request_id=request.request_id,
@@ -169,7 +273,7 @@ class RequestHandler:
         if lower.startswith("remind "):
             return self._handle_remind_command(request.request_id, raw[7:].strip())
 
-        # Browser URL / site launch commands (English + Tanglish)
+        # Browser URL / site launch / Google & YouTube search (English + Tanglish)
         url_match = self._match_open_url(raw, lower)
         if url_match is not None:
             url, browser = url_match
@@ -180,6 +284,7 @@ class RequestHandler:
                 raw_args={"url": url, "browser": browser},
                 cancellation=request.cancellation,
                 approval_callback=approval_callback,
+                explicit_user_request=is_explicit_user,
             )
             return CommandResponse(
                 request_id=request.request_id,
@@ -206,6 +311,7 @@ class RequestHandler:
                     raw_args={"app_id": app_id},
                     cancellation=request.cancellation,
                     approval_callback=approval_callback,
+                    explicit_user_request=is_explicit_user,
                 )
                 return CommandResponse(
                     request_id=request.request_id,
@@ -224,23 +330,86 @@ class RequestHandler:
         )
 
     def _match_open_url(self, raw: str, lower: str) -> tuple[str, str] | None:
+        browser = "chrome" if "chrome" in lower else ("edge" if "edge" in lower else "default")
+
+        # Search Google / YouTube
+        google_q = re.match(r"^(?:search\s+google(?:\s+for)?|google\s+search)\s+(.+)$", raw, re.I)
+        if google_q:
+            q = quote_plus(google_q.group(1).strip())
+            return f"https://www.google.com/search?q={q}", browser
+        yt_q = re.match(r"^(?:search\s+youtube(?:\s+for)?|youtube\s+search)\s+(.+)$", raw, re.I)
+        if yt_q:
+            q = quote_plus(yt_q.group(1).strip())
+            return f"https://www.youtube.com/results?search_query={q}", browser
+
         has_open_intent = (
-            lower.startswith("open ")
+            lower.startswith(("open ", "go to ", "visit ", "launch "))
+            or " open " in lower
             or "open pannu" in lower
             or " in chrome" in lower
+            or " on chrome" in lower
             or " in edge" in lower
+            or " on edge" in lower
             or "chrome la " in lower
             or "edge la " in lower
         )
         if not has_open_intent:
             return None
-        browser = "chrome" if "chrome" in lower else ("edge" if "edge" in lower else "default")
         url_m = _HTTP_URL_RE.search(raw)
         if url_m:
             return url_m.group(0).rstrip(".,)"), browser
+        domain_m = _DOMAIN_RE.search(raw)
+        if domain_m:
+            return f"https://{domain_m.group(0).rstrip('.,)')}", browser
         for keyword, target_url in _SITE_SHORTCUTS.items():
-            if re.search(rf"\b{keyword}\b", lower):
+            if re.search(rf"\b{re.escape(keyword)}\b", lower):
                 return target_url, browser
+        return None
+
+    def _match_volume_control(self, lower: str) -> dict[str, object] | None:
+        if lower in {"increase volume", "volume up", "turn up volume", "louder"}:
+            return {"action": "up"}
+        if lower in {"decrease volume", "volume down", "turn down volume", "quieter"}:
+            return {"action": "down"}
+        if lower in {"mute", "mute volume"}:
+            return {"action": "mute"}
+        if lower in {"unmute", "unmute volume"}:
+            return {"action": "unmute"}
+        m = re.match(r"^set\s+volume(?:\s+to)?\s+(\d{1,3})%?$", lower)
+        if m:
+            lvl = max(0, min(100, int(m.group(1))))
+            return {"action": "set", "level": lvl}
+        return None
+
+    def _match_media_control(self, lower: str) -> str | None:
+        if lower in {"play", "play music", "resume", "resume music"}:
+            return "play"
+        if lower in {"pause", "pause music", "pause media"}:
+            return "pause"
+        if lower in {"next", "next track", "next song", "skip"}:
+            return "next"
+        if lower in {"previous", "previous track", "previous song", "prev"}:
+            return "previous"
+        if lower in {"stop media", "stop music"}:
+            return "stop"
+        return None
+
+    def _match_search_files(self, raw: str, lower: str) -> str | None:
+        m = re.match(r"^(?:search\s+files?(?:\s+for)?|find\s+files?(?:\s+named)?)\s+(.+)$", raw, re.I)
+        if m:
+            return m.group(1).strip()
+        return None
+
+    def _match_window_control(self, raw: str, lower: str) -> dict[str, object] | None:
+        for action in ("minimize", "maximize", "focus", "close"):
+            m = re.match(rf"^{action}\s+(?:window\s+)?(.+)$", raw, re.I)
+            if m:
+                target = m.group(1).strip()
+                if target:
+                    return {"title_substring": target, "action": action}
+        m = re.match(r"^switch\s+to\s+(.+)$", raw, re.I)
+        if m:
+            return {"title_substring": m.group(1).strip(), "action": "focus"}
         return None
 
     def _match_launch_app(self, lower: str) -> str | None:

@@ -152,7 +152,28 @@ def run_diagnostics(
             )
         )
 
-    # 7. Optional feature modules (no network probes)
+    # 7. TinyASR & openWakeWord local voice readiness
+    from shri.voice.tinyasr import TinyAsrRecognizer
+    from shri.voice.wake import OpenWakeWordDetector
+
+    asr_ok, asr_detail = TinyAsrRecognizer().is_available()
+    checks.append(
+        DiagnosticCheck(
+            name="tinyasr",
+            status="ok" if asr_ok else "warn",
+            detail=asr_detail,
+        )
+    )
+    wake_ok, wake_detail = OpenWakeWordDetector().is_available()
+    checks.append(
+        DiagnosticCheck(
+            name="openwakeword",
+            status="ok" if wake_ok else "warn",
+            detail=wake_detail,
+        )
+    )
+
+    # 8. Optional feature modules (no network probes)
     optional_groups = {
         "ui_pyside6": "PySide6",
         "monitoring_mss": "mss",

@@ -177,7 +177,7 @@ export const Composer: React.FC<{ isCompact: boolean }> = ({ isCompact }) => {
             outline: "none",
             resize: "none",
             color: "var(--text-primary)",
-            fontSize: 14.5,
+            fontSize: 15.5,
             lineHeight: "22px",
             maxHeight: 96,
             padding: "8px 4px",
@@ -192,13 +192,21 @@ export const Composer: React.FC<{ isCompact: boolean }> = ({ isCompact }) => {
           aria-pressed={!micMuted}
           title={micMuted ? "Microphone muted (click to unmute)" : "Microphone live (click to mute)"}
           style={{
-            width: 40,
-            height: 40,
+            width: 42,
+            height: 42,
             borderRadius: "50%",
-            border: micMuted ? "1px solid var(--border-subtle)" : "none",
-            background: isListening || !micMuted ? "var(--accent-primary)" : "rgba(255,255,255,0.06)",
-            color: isListening || !micMuted ? "#08040C" : "var(--text-secondary)",
-            boxShadow: isListening || !micMuted ? "0 0 18px var(--accent-glow)" : "none",
+            border: micMuted
+              ? "1px solid rgba(184, 140, 255, 0.38)"
+              : "1px solid rgba(255, 255, 255, 0.35)",
+            background:
+              isListening || !micMuted
+                ? "linear-gradient(135deg, var(--accent-primary) 0%, var(--accent-secondary) 100%)"
+                : "rgba(184, 140, 255, 0.14)",
+            color: isListening || !micMuted ? "#FFFFFF" : "var(--text-primary)",
+            boxShadow:
+              isListening || !micMuted
+                ? "0 0 24px var(--accent-glow)"
+                : "0 0 12px rgba(184, 140, 255, 0.2)",
             display: "flex",
             alignItems: "center",
             justifyContent: "center",

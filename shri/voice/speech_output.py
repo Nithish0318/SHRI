@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 from collections import deque
+from collections.abc import Callable
 from typing import Protocol
 
 
@@ -25,9 +26,49 @@ class SpeechOutputQueue:
         self._speaking = False
 
     @property
+    def engine(self) -> LocalTtsEngine | None:
+        return self._engine
+
+    def set_engine(self, engine: LocalTtsEngine) -> None:
+        """Swap the underlying modular TTS engine safely."""
+        self.interrupt()
+        with self._lock:
+            self._engine = engine
+
+    @property
     def is_speaking(self) -> bool:
         with self._lock:
             return self._speaking
+
+    def configure(
+        self,
+        *,
+        voice_name: str | None = None,
+        speed: float | None = None,
+        volume: float | None = None,
+        pitch: int | None = None,
+        female_only: bool | None = None,
+        output_device: int | str | None = None,
+        on_output_level: Callable[[float], None] | None = None,
+    ) -> None:
+        if self._engine is None:
+            return
+        cfg = getattr(self._engine, "configure", None)
+        if callable(cfg):
+            cfg(
+                voice_name=voice_name,
+                speed=speed,
+                volume=volume,
+                pitch=pitch,
+                female_only=female_only,
+                output_device=output_device,
+                on_output_level=on_output_level,
+            )
+
+    def list_voices(self) -> list[str]:
+        if self._engine is None:
+            return []
+        return self._engine.list_voices()
 
     def enqueue(self, text: str, *, language: str = "English") -> bool:
         if not text.strip():

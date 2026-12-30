@@ -1,4 +1,4 @@
-"""Brokered tool execution with validation, one-use approval, and deduplication."""
+"""Brokered tool execution with validation, centralized risk policy, and deduplication."""
 
 from __future__ import annotations
 
@@ -8,27 +8,33 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 
 from shri.core.cancellation import CancellationToken
 from shri.core.models import ActionResult, ActionStatus
-from shri.security.approvals import ApprovalBroker, ApprovalTicket
+from shri.security.approvals import ApprovalBroker
+from shri.security.permission_manager import ApprovalCallback, PermissionManager
 from shri.security.policy import RiskLevel
 from shri.tools.registry import StrictToolArgs, ToolRegistry, ToolSpec
 
-ApprovalCallback = Callable[[ApprovalTicket], bool]
 TargetResolver = Callable[[], str]
 
 
 class ToolExecutor:
-    """Executes validated tools through the permission broker and deduplication ledger."""
+    """Executes validated tools through the centralized PermissionManager and ledger."""
 
     def __init__(
         self,
         registry: ToolRegistry,
         broker: ApprovalBroker,
         target_resolver: TargetResolver | None = None,
+        permission_manager: PermissionManager | None = None,
     ) -> None:
         self._registry = registry
         self._broker = broker
         self._target_resolver = target_resolver or (lambda: "local_desktop")
+        self._permission_manager = permission_manager or PermissionManager(broker=broker)
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shri-fg-tool")
+
+    @property
+    def permission_manager(self) -> PermissionManager:
+        return self._permission_manager
 
     def execute_request(
         self,
@@ -39,8 +45,9 @@ class ToolExecutor:
         raw_args: dict[str, object],
         cancellation: CancellationToken,
         approval_callback: ApprovalCallback | None = None,
+        explicit_user_request: bool = True,
     ) -> ActionResult:
-        """Validate, authorize, execute, and record a tool call."""
+        """Validate, authorize via centralized policy, execute, and record a tool call."""
         existing = self._broker.get_recorded_outcome(request_id)
         if existing is not None:
             return existing
@@ -71,48 +78,43 @@ class ToolExecutor:
             self._broker.record_outcome(result)
             return result
 
-        if spec.risk == RiskLevel.APPROVAL_REQUIRED:
-            target = self._target_resolver()
-            preview_text = spec.preview(validated_args)
-            ticket = self._broker.create_ticket(
+        preview_text = spec.preview(validated_args)
+        auth = self._permission_manager.authorize(
+            request_id=request_id,
+            source=source,
+            tool_id=tool_name,
+            arguments=normalized_args,
+            target=self._target_resolver,
+            cancellation=cancellation,
+            preview_text=preview_text,
+            approval_callback=approval_callback,
+            explicit_user_request=explicit_user_request,
+            fallback_risk=spec.risk,
+        )
+        if not auth.allowed:
+            status = (
+                ActionStatus.CANCELLED if cancellation.is_cancelled else ActionStatus.DENIED
+            )
+            summary = (
+                f"Action '{tool_name}' is disabled by security policy."
+                if auth.reason == "blocked_policy"
+                else f"Denied {tool_name}: {auth.reason}."
+            )
+            result = ActionResult(
                 request_id=request_id,
                 tool_id=tool_name,
-                source=source,
-                target=target,
-                arguments=normalized_args,
-                preview_text=preview_text,
+                status=status,
+                evidence=auth.reason,
+                summary=summary,
             )
-            approved = approval_callback(ticket) if approval_callback is not None else False
-            if not approved:
-                return self._broker.deny_ticket(ticket.approval_id, request_id, tool_name)
-
-            # Revalidate foreground target immediately before execution.
-            current_target = self._target_resolver()
-            ok, reason = self._broker.consume_approval(
-                ticket.approval_id,
-                current_target=current_target,
-                tool_id=tool_name,
-                arguments=normalized_args,
-                cancellation=cancellation,
-            )
-            if not ok:
-                status = (
-                    ActionStatus.CANCELLED if cancellation.is_cancelled else ActionStatus.DENIED
-                )
-                result = ActionResult(
-                    request_id=request_id,
-                    tool_id=tool_name,
-                    status=status,
-                    evidence=reason,
-                    summary=f"Not executed: {reason}.",
-                )
-                self._broker.record_outcome(result)
-                return result
+            self._broker.record_outcome(result)
+            return result
 
         return self._run_with_timeout(
             request_id=request_id,
             spec=spec,
             validated_args=validated_args,
+            effective_risk=auth.evaluation.risk,
             cancellation=cancellation,
         )
 
@@ -122,6 +124,7 @@ class ToolExecutor:
         request_id: str,
         spec: ToolSpec,
         validated_args: StrictToolArgs,
+        effective_risk: RiskLevel,
         cancellation: CancellationToken,
     ) -> ActionResult:
         if cancellation.is_cancelled:
@@ -139,9 +142,8 @@ class ToolExecutor:
         try:
             status, evidence, summary = future.result(timeout=spec.timeout_seconds)
         except FuturesTimeoutError:
-            # A timeout after a write is an unknown outcome; record it so it is never replayed.
             unknown_status = (
-                ActionStatus.FAILED if spec.risk == RiskLevel.SAFE_READ else ActionStatus.UNKNOWN
+                ActionStatus.FAILED if effective_risk == RiskLevel.LOW_RISK else ActionStatus.UNKNOWN
             )
             result = ActionResult(
                 request_id=request_id,

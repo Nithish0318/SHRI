@@ -26,6 +26,7 @@ from shri.core.events import (
 )
 from shri.core.state import AssistantState
 from shri.security.approvals import ApprovalTicket
+from shri.security.policy import PermissionDecision
 from shri.services.lifecycle import AssistantController
 from shri.ui.studio.bridge import StudioBridge
 from shri.ui.studio.presenter import StudioPresenter
@@ -72,6 +73,7 @@ class StudioWindow(QMainWindow):
     _bus_event_received = Signal(str)
     _remote_reply_ready = Signal(str, str, str)
     _render_crashed = Signal()
+    _approval_requested = Signal(object, object, object)
 
     def __init__(
         self,
@@ -145,6 +147,11 @@ class StudioWindow(QMainWindow):
             on_update_general=self._handle_update_general,
             on_window_action=self._handle_window_action,
             on_open_external=self._handle_open_external,
+            on_update_voice=self._handle_update_voice,
+            on_test_mic=self._handle_test_mic,
+            on_test_speaker=self._handle_test_speaker,
+            on_revoke_permission=self._handle_revoke_permission,
+            on_revoke_all_permissions=self._handle_revoke_all_permissions,
             parent=self,
         )
         self._channel = QWebChannel(self._page)
@@ -163,6 +170,7 @@ class StudioWindow(QMainWindow):
         self._bus_event_received.connect(self._emit_snapshot_sync)
         self._remote_reply_ready.connect(self._on_remote_reply_ready)
         self._render_crashed.connect(self._on_render_process_crashed)
+        self._approval_requested.connect(self._on_worker_approval_requested)
         self._page.renderProcessTerminated.connect(self._on_render_terminated)
 
         # Subscribe to EventBus
@@ -213,14 +221,14 @@ class StudioWindow(QMainWindow):
         levels = self._presenter.get_audio_levels()
         self._bridge.audioLevels.emit(json.dumps(levels))
 
-    def _approve_ticket(self, ticket: ApprovalTicket) -> bool:
+    def _approve_ticket(self, ticket: ApprovalTicket) -> PermissionDecision:
         self._presenter.set_pending_approval(ticket)
         self._controller.set_state(AssistantState.WAITING_APPROVAL)
         self._emit_snapshot_sync("approval_pending")
         try:
             dialog = PermissionDialog(ticket, self)
-            approved = dialog.exec() == int(QMessageBox.DialogCode.Accepted) or dialog.result() == 1
-            return approved
+            accepted = dialog.exec() == int(QMessageBox.DialogCode.Accepted) or dialog.result() == 1
+            return dialog.decision if accepted else PermissionDecision.DENY
         finally:
             self._presenter.set_pending_approval(None)
             if self._controller.state == AssistantState.WAITING_APPROVAL:
@@ -304,6 +312,16 @@ class StudioWindow(QMainWindow):
         self._emit_snapshot_sync("oauth_disconnect")
         return {"status": msg}
 
+    def _handle_revoke_permission(self, tool_id: str, scope_key: str) -> dict[str, Any]:
+        res = self._presenter.revoke_permission(tool_id, scope_key)
+        self._emit_snapshot_sync("permission_revoked")
+        return res
+
+    def _handle_revoke_all_permissions(self) -> dict[str, Any]:
+        res = self._presenter.revoke_all_permissions()
+        self._emit_snapshot_sync("permissions_revoked_all")
+        return res
+
     def _handle_create_memory(self, title: str, body: str) -> dict[str, Any]:
         memories = self._presenter.create_memory(title, body)
         self._emit_snapshot_sync("memory_created")
@@ -328,6 +346,44 @@ class StudioWindow(QMainWindow):
         general = self._presenter.update_general_settings(payload)
         self._emit_snapshot_sync("general_updated")
         return general
+
+    def _handle_update_voice(self, payload: dict[str, Any]) -> dict[str, Any]:
+        voice = self._presenter.update_voice_settings(payload)
+        self._emit_snapshot_sync("voice_updated")
+        return voice
+
+    def _handle_test_mic(self) -> dict[str, Any]:
+        return self._presenter.test_microphone()
+
+    def _handle_test_speaker(self) -> dict[str, Any]:
+        return self._presenter.test_speaker()
+
+    def emit_snapshot_async(self, reason: str = "voice_update") -> None:
+        """Thread-safe trigger to push the latest presenter snapshot to the WebChannel."""
+        self._bus_event_received.emit(reason)
+
+    def _on_worker_approval_requested(
+        self, ticket: ApprovalTicket, done_event: object, result_box: list[bool]
+    ) -> None:
+        import threading
+
+        assert isinstance(done_event, threading.Event)
+        try:
+            result_box.append(self._approve_ticket(ticket))
+        except Exception:
+            result_box.append(False)
+        finally:
+            done_event.set()
+
+    def approve_ticket_from_worker(self, ticket: ApprovalTicket) -> bool:
+        """Thread-safe approval prompt for background voice commands."""
+        import threading
+
+        done_event = threading.Event()
+        result_box: list[bool] = []
+        self._approval_requested.emit(ticket, done_event, result_box)
+        done_event.wait(timeout=120.0)
+        return bool(result_box[0]) if result_box else False
 
     def _handle_window_action(self, action: str) -> None:
         if action == "minimize":

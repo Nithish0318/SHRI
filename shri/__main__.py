@@ -114,9 +114,11 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
             window.activateWindow()
 
     def toggle_mute() -> None:
-        ctx.controller.update_permissions(
-            microphone_muted=not ctx.controller.permissions.microphone_muted
-        )
+        target_muted = not ctx.controller.permissions.microphone_muted
+        if target_muted:
+            ctx.voice_service.stop_listening()
+        else:
+            ctx.voice_service.start_listening()
         _refresh_window()
 
     def pause_screen() -> None:
@@ -124,6 +126,8 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
         _refresh_window()
 
     def stop_all() -> None:
+        ctx.voice_service.interrupt("tray_stop_all")
+        ctx.voice_service.stop_listening()
         ctx.controller.stop_all("tray_stop_all")
         _refresh_window()
 
@@ -180,6 +184,16 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
     oauth_status_str = "Connected (ChatGPT Plan)" if oauth_ok else "Not connected"
 
     def _build_classic_window() -> MainWindow:
+        def _toggle_classic_mic(muted: bool) -> None:
+            if muted:
+                ctx.voice_service.stop_listening()
+            else:
+                ctx.voice_service.start_listening()
+
+        def _on_classic_transcript(u: str, r: str, _p: str) -> None:
+            w._transcript.append(f"<b>{ctx.settings.owner}:</b> {u}")
+            w.reply_ready.emit(r)
+
         w = MainWindow(
             controller=ctx.controller,
             request_handler=ctx.request_handler,
@@ -197,7 +211,13 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
             on_chatgpt_signin=chatgpt_signin,
             on_chatgpt_disconnect=chatgpt_disconnect,
             on_get_usage_summary=get_usage_summary,
+            on_toggle_mic_callback=_toggle_classic_mic,
             initial_oauth_status=oauth_status_str,
+        )
+        ctx.voice_service.bind_callbacks(
+            get_settings=lambda: ctx.settings,
+            on_route_spoken=lambda req: route_request(req, ctx.settings.provider),
+            on_transcript_event=_on_classic_transcript,
         )
         w.refresh_badges()
         return w
@@ -241,9 +261,11 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
             on_chatgpt_signin=chatgpt_signin,
             on_chatgpt_disconnect=chatgpt_disconnect,
             on_appearance_changed=sync_floating_widget,
+            voice_service=ctx.voice_service,
+            permission_manager=ctx.permission_manager,
             initial_oauth_status=oauth_status_str,
         )
-        window = StudioWindow(
+        studio_win = StudioWindow(
             presenter=presenter,
             controller=ctx.controller,
             event_bus=ctx.event_bus,
@@ -251,6 +273,25 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
             on_fallback_classic=_fallback_to_classic,
             tray_available=tray_available,
             dist_dir=dist_dir,
+        )
+        window = studio_win
+
+        def _on_voice_transcript(user_text: str, reply_text: str, provider_id: str) -> None:
+            presenter.add_user_message(user_text)
+            presenter.add_assistant_message(reply_text, provider_id=provider_id, status="final")
+            studio_win.emit_snapshot_async("voice_transcript")
+
+        def _on_voice_error(err: str | None) -> None:
+            presenter.set_error(err)
+            studio_win.emit_snapshot_async("voice_error")
+
+        ctx.voice_service.bind_callbacks(
+            get_settings=lambda: ctx.settings,
+            on_route_spoken=lambda req: route_request(req, ctx.settings.provider),
+            on_audio_levels=presenter.set_audio_levels,
+            on_transcript_event=_on_voice_transcript,
+            on_error=_on_voice_error,
+            approval_callback=studio_win.approve_ticket_from_worker,
         )
         sync_floating_widget(ctx.settings.appearance)
 

@@ -82,6 +82,86 @@ export interface PendingApproval {
   previewText: string;
   source: string;
   target: string;
+  riskLevel?: "low_risk" | "medium_risk" | "high_risk" | "blocked";
+  scopeKey?: string;
+  allowedDecisions?: string[];
+}
+
+export interface ToolPolicyItem {
+  toolId: string;
+  displayName: string;
+  description: string;
+  category: string;
+  riskLevel: "low_risk" | "medium_risk" | "high_risk" | "blocked";
+  disabledByPolicy: boolean;
+  protected: boolean;
+}
+
+export interface StoredPermissionItem {
+  toolId: string;
+  scopeKey: string;
+  decision: "allow_session" | "allow_always_scope";
+  grantedAt: string;
+  persistent: boolean;
+}
+
+export interface ToolPermissionsState {
+  policies: ToolPolicyItem[];
+  storedApprovals: StoredPermissionItem[];
+}
+
+export interface TtsVoiceInfoItem {
+  id: string;
+  name: string;
+  description: string;
+  gender: "female" | "male" | "unknown";
+  languageCode: string;
+  languageName: string;
+  engineId: string;
+  source: string;
+  isFemale: boolean;
+}
+
+export interface TtsEngineItem {
+  id: string;
+  displayName: string;
+  supportsPitch: boolean;
+  available: boolean;
+  description: string;
+}
+
+export interface VoiceSnapshot {
+  wakeWordEnabled: boolean;
+  wakeWordModel: string;
+  wakeWordSensitivity: number;
+  audioInputDevice: string | null;
+  audioOutputDevice: string | null;
+  inputSensitivity: number;
+  ttsEnabled: boolean;
+  ttsEngine?: string;
+  ttsVoice: string | null;
+  ttsSpeed: number;
+  ttsVolume: number;
+  ttsPitch?: number;
+  ttsFemaleOnly?: boolean;
+  ttsVoices?: TtsVoiceInfoItem[];
+  ttsEngines?: TtsEngineItem[];
+  ttsReady?: boolean;
+  ttsSelectedVoice?: string | null;
+  ttsSetupMessage?: string | null;
+  idleTimeoutSeconds: number;
+  geminiLiveEnabled: boolean;
+  geminiLiveVoice?: string;
+  geminiLiveVoices?: string[];
+  capturing: boolean;
+  inputDevices: string[];
+  outputDevices: string[];
+  voices: string[];
+  tinyasrReady: boolean;
+  tinyasrStatus: string;
+  wakeReady: boolean;
+  wakeStatus: string;
+  geminiLiveConnected: boolean;
 }
 
 export interface StudioSnapshot {
@@ -103,7 +183,9 @@ export interface StudioSnapshot {
   reminders: ReminderItem[];
   conversation: ChatMessage[];
   appearance: AppearanceConfig;
+  voice?: VoiceSnapshot;
   pendingApproval: PendingApproval | null;
+  toolPermissions?: ToolPermissionsState;
   activeTask: string | null;
   lastError: string | null;
 }
@@ -136,6 +218,11 @@ export interface ShriQtBridge {
   clearConversation(): Promise<string> | string;
   updateAppearance(payloadJson: string): Promise<string> | string;
   updateGeneralSettings(payloadJson: string): Promise<string> | string;
+  updateVoiceSettings?(payloadJson: string): Promise<string> | string;
+  testMicrophone?(): Promise<string> | string;
+  testSpeaker?(): Promise<string> | string;
+  revokePermission?(toolId: string, scopeKey: string): Promise<string> | string;
+  revokeAllPermissions?(): Promise<string> | string;
   windowAction(action: "minimize" | "maximize" | "close" | "drag"): void;
   openExternalUrl(url: string): Promise<boolean> | boolean;
   snapshotChanged?: { connect(cb: (json: string) => void): void; disconnect?(cb: (json: string) => void): void };

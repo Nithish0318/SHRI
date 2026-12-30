@@ -36,6 +36,14 @@ class ApprovalTicket:
     argument_digest: str
     preview_text: str
     expires_at: datetime
+    risk_level: str = "medium_risk"
+    scope_key: str = ""
+    allowed_decisions: tuple[str, ...] = (
+        "allow_once",
+        "allow_session",
+        "allow_always_scope",
+        "deny",
+    )
 
 
 class ApprovalBroker:
@@ -59,6 +67,14 @@ class ApprovalBroker:
         target: str,
         arguments: dict[str, object],
         preview_text: str,
+        risk_level: str = "medium_risk",
+        scope_key: str = "",
+        allowed_decisions: tuple[str, ...] = (
+            "allow_once",
+            "allow_session",
+            "allow_always_scope",
+            "deny",
+        ),
     ) -> ApprovalTicket:
         """Issue a pending approval ticket valid for 30 seconds."""
         now = self._clock.now()
@@ -72,6 +88,9 @@ class ApprovalBroker:
             argument_digest=digest,
             preview_text=preview_text,
             expires_at=now + timedelta(seconds=self._ttl_seconds),
+            risk_level=risk_level,
+            scope_key=scope_key or tool_id,
+            allowed_decisions=allowed_decisions,
         )
         with self._lock:
             self._pending[ticket.approval_id] = ticket

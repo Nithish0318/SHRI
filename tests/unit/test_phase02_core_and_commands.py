@@ -90,7 +90,7 @@ def test_local_commands_time_notes_reminders_and_clarification(tmp_runtime_dir: 
         assert "Reminder set" in r_rem.reply_text
         assert len(ctx.reminders.list_pending()) == 1
 
-        # Chrome + YouTube URL commands route to open_browser_url with approval
+        # Chrome + YouTube URL commands route to open_browser_url and auto-execute (Level 1)
         r_yt = ctx.request_handler.handle(
             UserRequest(
                 request_id="yt1",
@@ -100,7 +100,7 @@ def test_local_commands_time_notes_reminders_and_clarification(tmp_runtime_dir: 
             approval_callback=lambda _t: False,
         )
         assert r_yt.handled_locally is True
-        assert "Denied" in r_yt.reply_text
+        assert "Opened https://www.youtube.com in chrome" in r_yt.reply_text
 
         r_yt_ta = ctx.request_handler.handle(
             UserRequest(
@@ -111,6 +111,6 @@ def test_local_commands_time_notes_reminders_and_clarification(tmp_runtime_dir: 
             approval_callback=lambda _t: False,
         )
         assert r_yt_ta.handled_locally is True
-        assert "Denied" in r_yt_ta.reply_text
+        assert "Opened https://www.youtube.com in chrome" in r_yt_ta.reply_text
     finally:
         ctx.shutdown()

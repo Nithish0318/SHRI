@@ -49,13 +49,18 @@ export const SettingsPanel: React.FC = () => {
     selectProvider,
     updateAppearance,
     updateGeneralSettings,
+    updateVoiceSettings,
+    testMicrophone,
+    testSpeaker,
     setPreviewTheme,
+    setActiveTab,
   } = useStudio();
 
   const [owner, setOwner] = useState(snapshot.owner);
   const [language, setLanguage] = useState<LanguageChoice>(snapshot.language);
   const [draftApp, setDraftApp] = useState<AppearanceConfig>(snapshot.appearance);
   const [savedFeedback, setSavedFeedback] = useState("");
+  const [audioTestStatus, setAudioTestStatus] = useState("");
 
   useEffect(() => {
     setOwner(snapshot.owner);
@@ -304,6 +309,326 @@ export const SettingsPanel: React.FC = () => {
           )}
         </div>
       </section>
+
+      {/* Privacy > Permissions shortcut */}
+      <section style={cardStyle}>
+        <h3 style={sectionTitle}>Privacy &amp; Permissions</h3>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+            Review tool risk levels and revoke stored scope approvals.
+          </span>
+          <button
+            type="button"
+            onClick={() => setActiveTab("privacy")}
+            style={neutralBtn}
+          >
+            Open Permissions
+          </button>
+        </div>
+      </section>
+
+      {/* Voice & Speech */}
+      {snapshot.voice && (
+        <section style={cardStyle}>
+          <h3 style={sectionTitle}>Voice &amp; Speech</h3>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div style={{ fontSize: 12, color: snapshot.voice.tinyasrReady ? "var(--status-ok)" : "var(--status-warn)" }}>
+              TinyASR: {snapshot.voice.tinyasrReady ? "Ready (local)" : snapshot.voice.tinyasrStatus}
+            </div>
+            <div style={{ fontSize: 12, color: snapshot.voice.wakeReady ? "var(--status-ok)" : "var(--status-warn)" }}>
+              Wake Word: {snapshot.voice.wakeReady ? "Ready (local)" : snapshot.voice.wakeStatus}
+            </div>
+            {snapshot.voice.ttsSetupMessage && (
+              <div
+                role="alert"
+                style={{
+                  fontSize: 12,
+                  padding: "8px 10px",
+                  borderRadius: 8,
+                  background: "rgba(248,113,113,0.14)",
+                  border: "1px solid rgba(248,113,113,0.4)",
+                  color: "#fca5a5",
+                }}
+              >
+                {snapshot.voice.ttsSetupMessage}
+              </div>
+            )}
+
+            <label style={labelCol}>
+              <span>Speech Language Preference (Tamil / English / Tanglish)</span>
+              <select
+                aria-label="Speech language preference"
+                value={snapshot.language}
+                onChange={(e) => {
+                  const nextLang = e.target.value as LanguageChoice;
+                  setLanguage(nextLang);
+                  void updateVoiceSettings({ language: nextLang });
+                }}
+                style={selectStyle}
+              >
+                <option value="Tanglish">Tanglish (English + Tamil)</option>
+                <option value="Tamil">Tamil (தமிழ்)</option>
+                <option value="English">English</option>
+              </select>
+            </label>
+
+            <label style={labelCol}>
+              <span>TTS Engine</span>
+              <select
+                aria-label="TTS Engine"
+                value={snapshot.voice.ttsEngine ?? "win32_sapi"}
+                onChange={(e) => void updateVoiceSettings({ ttsEngine: e.target.value })}
+                style={selectStyle}
+              >
+                {(snapshot.voice.ttsEngines && snapshot.voice.ttsEngines.length > 0
+                  ? snapshot.voice.ttsEngines
+                  : [{ id: "win32_sapi", displayName: "Windows SAPI (Local)", available: true }]
+                ).map((eng) => (
+                  <option key={eng.id} value={eng.id} disabled={!eng.available}>
+                    {eng.displayName}{!eng.available ? " (Coming soon)" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+              <input
+                type="checkbox"
+                checked={snapshot.voice.ttsFemaleOnly ?? true}
+                onChange={(e) => void updateVoiceSettings({ ttsFemaleOnly: e.target.checked })}
+              />
+              <span>Enforce female voice selection (recommended)</span>
+            </label>
+
+            <label style={labelCol}>
+              <span>Microphone Device</span>
+              <select
+                aria-label="Microphone device"
+                value={snapshot.voice.audioInputDevice ?? ""}
+                onChange={(e) => void updateVoiceSettings({ audioInputDevice: e.target.value || null })}
+                style={selectStyle}
+              >
+                <option value="">System Default</option>
+                {snapshot.voice.inputDevices.map((dev) => (
+                  <option key={dev} value={dev}>
+                    {dev}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label style={labelCol}>
+              <span>Input Sensitivity ({snapshot.voice.inputSensitivity.toFixed(2)})</span>
+              <input
+                type="range"
+                min={0.05}
+                max={1.0}
+                step={0.05}
+                value={snapshot.voice.inputSensitivity}
+                onChange={(e) => void updateVoiceSettings({ inputSensitivity: Number(e.target.value) })}
+              />
+            </label>
+
+            <label style={labelCol}>
+              <span>Speaker Output Device</span>
+              <select
+                aria-label="Speaker device"
+                value={snapshot.voice.audioOutputDevice ?? ""}
+                onChange={(e) => void updateVoiceSettings({ audioOutputDevice: e.target.value || null })}
+                style={selectStyle}
+              >
+                <option value="">System Default</option>
+                {snapshot.voice.outputDevices.map((dev) => (
+                  <option key={dev} value={dev}>
+                    {dev}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+              <input
+                type="checkbox"
+                checked={snapshot.voice.ttsEnabled}
+                onChange={(e) => void updateVoiceSettings({ ttsEnabled: e.target.checked })}
+              />
+              <span>Speak replies via local Windows TTS</span>
+            </label>
+
+            <label style={labelCol}>
+              <span>TTS Voice</span>
+              <select
+                aria-label="TTS voice"
+                value={snapshot.voice.ttsVoice ?? ""}
+                onChange={(e) => void updateVoiceSettings({ ttsVoice: e.target.value || null })}
+                style={selectStyle}
+              >
+                <option value="">
+                  Auto Female ({snapshot.voice.ttsSelectedVoice ?? "Metadata-selected"})
+                </option>
+                {(snapshot.voice.ttsVoices && snapshot.voice.ttsVoices.length > 0
+                  ? snapshot.voice.ttsVoices
+                      .filter((v) => !(snapshot.voice?.ttsFemaleOnly ?? true) || v.isFemale)
+                      .map((v) => (
+                        <option key={v.id} value={v.description}>
+                          {v.name} — {v.gender} ({v.languageCode})
+                        </option>
+                      ))
+                  : snapshot.voice.voices.map((v) => (
+                      <option key={v} value={v}>
+                        {v}
+                      </option>
+                    )))}
+              </select>
+            </label>
+
+            <label style={labelCol}>
+              <span>Speaking Rate ({snapshot.voice.ttsSpeed.toFixed(2)}×)</span>
+              <input
+                type="range"
+                min={0.5}
+                max={2.0}
+                step={0.1}
+                value={snapshot.voice.ttsSpeed}
+                onChange={(e) => void updateVoiceSettings({ ttsSpeed: Number(e.target.value) })}
+              />
+            </label>
+
+            <label style={labelCol}>
+              <span>Voice Pitch ({(snapshot.voice.ttsPitch ?? 0) >= 0 ? `+${snapshot.voice.ttsPitch ?? 0}` : snapshot.voice.ttsPitch})</span>
+              <input
+                type="range"
+                min={-10}
+                max={10}
+                step={1}
+                value={snapshot.voice.ttsPitch ?? 0}
+                onChange={(e) => void updateVoiceSettings({ ttsPitch: Number(e.target.value) })}
+              />
+            </label>
+
+            <label style={labelCol}>
+              <span>Voice Volume ({Math.round(snapshot.voice.ttsVolume * 100)}%)</span>
+              <input
+                type="range"
+                min={0.0}
+                max={1.0}
+                step={0.05}
+                value={snapshot.voice.ttsVolume}
+                onChange={(e) => void updateVoiceSettings({ ttsVolume: Number(e.target.value) })}
+              />
+            </label>
+
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+              <input
+                type="checkbox"
+                checked={snapshot.voice.wakeWordEnabled}
+                onChange={(e) => void updateVoiceSettings({ wakeWordEnabled: e.target.checked })}
+              />
+              <span>Hands-free local wake word (openWakeWord)</span>
+            </label>
+
+            <label style={labelCol}>
+              <span>Wake Word Model</span>
+              <select
+                aria-label="Wake word model"
+                value={snapshot.voice.wakeWordModel}
+                onChange={(e) => void updateVoiceSettings({ wakeWordModel: e.target.value })}
+                style={selectStyle}
+              >
+                <option value="hey_jarvis">Hey Jarvis (built-in local)</option>
+                <option value="hey_shri">Hey Shri (custom model check)</option>
+              </select>
+            </label>
+
+            <label style={labelCol}>
+              <span>Wake Sensitivity ({snapshot.voice.wakeWordSensitivity.toFixed(2)})</span>
+              <input
+                type="range"
+                min={0.05}
+                max={0.95}
+                step={0.05}
+                value={snapshot.voice.wakeWordSensitivity}
+                onChange={(e) => void updateVoiceSettings({ wakeWordSensitivity: Number(e.target.value) })}
+              />
+            </label>
+
+            <label style={labelCol}>
+              <span>Voice Idle Timeout ({snapshot.voice.idleTimeoutSeconds}s)</span>
+              <input
+                type="range"
+                min={15}
+                max={300}
+                step={15}
+                value={snapshot.voice.idleTimeoutSeconds}
+                onChange={(e) => void updateVoiceSettings({ idleTimeoutSeconds: Number(e.target.value) })}
+              />
+            </label>
+
+            <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+              <input
+                type="checkbox"
+                checked={snapshot.voice.geminiLiveEnabled}
+                onChange={(e) => void updateVoiceSettings({ geminiLiveEnabled: e.target.checked })}
+              />
+              <span>Enable Gemini Live native audio (streams audio to Google when Gemini is active)</span>
+            </label>
+
+            {snapshot.voice.geminiLiveEnabled && (
+              <label style={labelCol}>
+                <span>Gemini Live Feminine Voice</span>
+                <select
+                  aria-label="Gemini Live voice"
+                  value={snapshot.voice.geminiLiveVoice ?? "Aoede"}
+                  onChange={(e) => void updateVoiceSettings({ geminiLiveVoice: e.target.value })}
+                  style={selectStyle}
+                >
+                  {(snapshot.voice.geminiLiveVoices ?? ["Aoede", "Kore", "Leda", "Zephyr"]).map((gv) => (
+                    <option key={gv} value={gv}>
+                      {gv} (Feminine)
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+              <button
+                type="button"
+                onClick={async () => {
+                  setAudioTestStatus("Recording 1.5s mic sample...");
+                  const res = await testMicrophone();
+                  setAudioTestStatus(
+                    res.ok
+                      ? `Mic OK (${String(res.device)}): RMS=${String(res.rms)}, Peak=${String(res.peak)}`
+                      : `Mic test failed: ${String(res.error ?? "unknown")}`
+                  );
+                }}
+                style={neutralBtn}
+              >
+                Test Mic
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setAudioTestStatus("Playing female voice preview...");
+                  const res = await testSpeaker();
+                  setAudioTestStatus(
+                    res.ok
+                      ? `Preview OK (${String(res.voice)} on ${String(res.device)})`
+                      : `Preview failed: ${String(res.error ?? "unknown")}`
+                  );
+                }}
+                style={neutralBtn}
+              >
+                Preview Voice
+              </button>
+            </div>
+            {audioTestStatus && (
+              <div style={{ fontSize: 12, color: "var(--text-secondary)" }}>{audioTestStatus}</div>
+            )}
+          </div>
+        </section>
+      )}
     </div>
   );
 };

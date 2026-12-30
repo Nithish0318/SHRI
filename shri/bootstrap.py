@@ -24,15 +24,22 @@ from shri.providers.openai_api import OpenAiApiProvider
 from shri.providers.registry import ProviderRegistry
 from shri.security.approvals import ApprovalBroker
 from shri.security.credentials import CredentialVault
+from shri.security.permission_manager import PermissionManager, PermissionStore
+from shri.security.policy import create_default_policy_registry
 from shri.services.lifecycle import AssistantController
 from shri.services.usage import UsageTracker
+from shri.voice.worker import VoiceService
 from shri.tools.browser import build_open_page_tool, playwright_fetch_readonly
+from shri.tools.clipboard import build_read_clipboard_tool, default_win32_clipboard_reader
+from shri.tools.files import build_copy_file_tool, build_search_files_tool
 from shri.tools.registry import ToolRegistry
 from shri.tools.system_status import SYSTEM_STATUS_TOOL
 from shri.tools.windows import (
     WINDOW_CONTROL_TOOL,
     build_launch_app_tool,
+    build_media_control_tool,
     build_open_browser_url_tool,
+    build_volume_control_tool,
     default_win32_launcher,
 )
 
@@ -48,6 +55,7 @@ class AppContext:
     vault: CredentialVault
     event_bus: EventBus
     broker: ApprovalBroker
+    permission_manager: PermissionManager
     tool_registry: ToolRegistry
     tool_executor: ToolExecutor
     notes: SqliteNoteRepository
@@ -58,9 +66,11 @@ class AppContext:
     usage_tracker: UsageTracker
     router: IntelligenceRouter
     chatgpt_provider: ChatGptPlanProvider
+    voice_service: VoiceService
 
     def shutdown(self) -> None:
         """Stop tasks, clear approvals, and release executors in reverse order."""
+        self.voice_service.shutdown()
         self.controller.stop_all("shutdown")
         self.tool_executor.shutdown()
 
@@ -85,21 +95,45 @@ def create_app_context(
     vault = CredentialVault()
     event_bus = EventBus()
     broker = ApprovalBroker(clock=active_clock)
+    permission_store = PermissionStore(resolved_dir / "permissions.json")
+    permission_manager = PermissionManager(
+        policy_registry=create_default_policy_registry(),
+        broker=broker,
+        store=permission_store,
+        clock=active_clock,
+    )
 
     tool_registry = ToolRegistry()
     tool_registry.register(SYSTEM_STATUS_TOOL)
     tool_registry.register(build_launch_app_tool(launcher=app_launcher))
     tool_registry.register(build_open_browser_url_tool())
     tool_registry.register(WINDOW_CONTROL_TOOL)
+    tool_registry.register(build_volume_control_tool())
+    tool_registry.register(build_media_control_tool())
+    tool_registry.register(build_read_clipboard_tool(reader=default_win32_clipboard_reader))
+    tool_registry.register(
+        build_search_files_tool(lambda: [Path(p) for p in settings_store.load().approved_folders])
+    )
+    tool_registry.register(
+        build_copy_file_tool(lambda: [Path(p) for p in settings_store.load().approved_folders])
+    )
     browser_profile = resolved_dir / "browser_profile"
     tool_registry.register(
         build_open_page_tool(fetcher=lambda url: playwright_fetch_readonly(url, browser_profile))
     )
 
-    tool_executor = ToolExecutor(registry=tool_registry, broker=broker)
+    tool_executor = ToolExecutor(
+        registry=tool_registry,
+        broker=broker,
+        permission_manager=permission_manager,
+    )
     notes = SqliteNoteRepository(database=database, clock=active_clock)
     reminders = SqliteReminderRepository(database=database, clock=active_clock)
-    controller = AssistantController(event_bus=event_bus, broker=broker)
+    controller = AssistantController(
+        event_bus=event_bus,
+        broker=broker,
+        permission_manager=permission_manager,
+    )
     request_handler = RequestHandler(
         tool_executor=tool_executor,
         notes=notes,
@@ -127,6 +161,31 @@ def create_app_context(
         usage_tracker=usage_tracker,
     )
 
+    def _route_spoken(req: object) -> str:
+        import asyncio
+        from shri.core.models import UserRequest
+
+        assert isinstance(req, UserRequest)
+        current_settings = settings_store.load()
+        routed = asyncio.run(
+            router.route(
+                req,
+                selected_provider_id=current_settings.provider,
+                paid_api_enabled=current_settings.paid_api_enabled,
+            )
+        )
+        if routed.budget_warning:
+            return f"{routed.reply_text}\n[{routed.budget_warning}]"
+        return routed.reply_text
+
+    voice_service = VoiceService(
+        controller=controller,
+        request_handler=request_handler,
+        get_settings=lambda: settings,
+        vault=vault,
+        on_route_spoken=_route_spoken,
+    )
+
     return AppContext(
         runtime_dir=resolved_dir,
         settings_store=settings_store,
@@ -135,6 +194,7 @@ def create_app_context(
         vault=vault,
         event_bus=event_bus,
         broker=broker,
+        permission_manager=permission_manager,
         tool_registry=tool_registry,
         tool_executor=tool_executor,
         notes=notes,
@@ -145,4 +205,5 @@ def create_app_context(
         usage_tracker=usage_tracker,
         router=router,
         chatgpt_provider=chatgpt_provider,
+        voice_service=voice_service,
     )

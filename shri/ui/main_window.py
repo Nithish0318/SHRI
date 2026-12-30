@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
 from shri.application.handle_request import CommandResponse, RequestHandler
 from shri.core.models import ProviderCapability, RequestOrigin, UserRequest
 from shri.security.approvals import ApprovalTicket
+from shri.security.policy import PermissionDecision
 from shri.services.lifecycle import AssistantController
 from shri.ui.styles.tokens import DARK_CYAN_QSS
 from shri.ui.views.dashboard_views import MemoryView, PrivacySettingsView, UsageView
@@ -58,6 +59,7 @@ class MainWindow(QMainWindow):
         on_chatgpt_signin: Callable[[], str] | None = None,
         on_chatgpt_disconnect: Callable[[], str] | None = None,
         on_get_usage_summary: Callable[[], str] | None = None,
+        on_toggle_mic_callback: Callable[[bool], None] | None = None,
         initial_oauth_status: str = "Not connected",
     ) -> None:
         super().__init__()
@@ -67,6 +69,7 @@ class MainWindow(QMainWindow):
         self._tray_available = tray_available
         self._on_route_request = on_route_request
         self._on_get_usage_summary = on_get_usage_summary
+        self._on_toggle_mic_callback = on_toggle_mic_callback
         self._force_quit = False
         self._bg_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shri-ui-route")
         self.reply_ready.connect(self._append_provider_reply)
@@ -178,16 +181,20 @@ class MainWindow(QMainWindow):
         self._stop_shortcut.activated.connect(self._trigger_stop_all)
 
     def _on_toggle_mic(self, muted: bool) -> None:
-        self._controller.update_permissions(microphone_muted=muted)
+        if self._on_toggle_mic_callback is not None:
+            self._on_toggle_mic_callback(muted)
+        else:
+            self._controller.update_permissions(microphone_muted=muted)
         self.refresh_badges()
 
     def _on_pause_screen(self) -> None:
         self._controller.update_permissions(monitoring_mode="off")
         self.refresh_badges()
 
-    def _approve_ticket(self, ticket: ApprovalTicket) -> bool:
+    def _approve_ticket(self, ticket: ApprovalTicket) -> PermissionDecision:
         dialog = PermissionDialog(ticket, self)
-        return dialog.exec() == int(QMessageBox.DialogCode.Accepted) or dialog.result() == 1
+        accepted = dialog.exec() == int(QMessageBox.DialogCode.Accepted) or dialog.result() == 1
+        return dialog.decision if accepted else PermissionDecision.DENY
 
     def _append_provider_reply(self, text: str) -> None:
         self._transcript.append(f"<b>Shri:</b> {text}")

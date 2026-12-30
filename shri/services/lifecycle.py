@@ -13,14 +13,21 @@ from shri.core.events import (
 )
 from shri.core.state import AssistantState, PermissionState
 from shri.security.approvals import ApprovalBroker
+from shri.security.permission_manager import PermissionManager
 
 
 class AssistantController:
     """Owns assistant state transitions, permission toggles, and Stop All."""
 
-    def __init__(self, event_bus: EventBus, broker: ApprovalBroker) -> None:
+    def __init__(
+        self,
+        event_bus: EventBus,
+        broker: ApprovalBroker,
+        permission_manager: PermissionManager | None = None,
+    ) -> None:
         self._bus = event_bus
         self._broker = broker
+        self._permission_manager = permission_manager
         self._lock = threading.RLock()
         self._state = AssistantState.IDLE
         self._permissions = PermissionState(
@@ -101,6 +108,8 @@ class AssistantController:
             token.cancel()
 
         invalidated = self._broker.invalidate_all()
+        if self._permission_manager is not None:
+            self._permission_manager.clear_session_approvals()
         self._bus.publish(PermissionChangedEvent(permissions=perms))
         if prev != AssistantState.IDLE:
             self._bus.publish(StateChangedEvent(previous=prev, current=AssistantState.IDLE))

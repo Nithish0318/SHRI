@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 
+from shri.application.execute_tool import ApprovalCallback
 from shri.application.handle_request import CommandResponse, RequestHandler
 from shri.core.models import RequestOrigin, UserRequest
 from shri.services.lifecycle import AssistantController
@@ -22,11 +24,15 @@ class VoicePipeline:
         handler: RequestHandler,
         audio_queue: BoundedAudioQueue,
         speech_output: SpeechOutputQueue,
+        on_route_spoken: Callable[[UserRequest], str] | None = None,
+        approval_callback: ApprovalCallback | None = None,
     ) -> None:
         self._controller = controller
         self._handler = handler
         self._audio_queue = audio_queue
         self._speech_output = speech_output
+        self._on_route_spoken = on_route_spoken
+        self._approval_callback = approval_callback
 
     def handle_transcript(self, event: TranscriptEvent) -> CommandResponse | None:
         """Never execute partial transcripts; handle 'Shri, stop' immediately."""
@@ -36,7 +42,8 @@ class VoicePipeline:
         if not cleaned:
             return None
 
-        if cleaned.lower() in {"shri, stop", "shri stop", "stop"}:
+        normalized = cleaned.lower().rstrip(".!?")
+        if normalized in {"shri, stop", "shri stop", "stop"}:
             self.interrupt("voice_stop")
             return CommandResponse(
                 request_id="voice-stop",
@@ -52,7 +59,15 @@ class VoicePipeline:
             locale=event.language,
             cancellation=token,
         )
-        return self._handler.handle(req)
+        local_resp = self._handler.handle(req, approval_callback=self._approval_callback)
+        if local_resp.handled_locally or self._on_route_spoken is None:
+            return local_resp
+        reply_text = self._on_route_spoken(req)
+        return CommandResponse(
+            request_id=req.request_id,
+            reply_text=reply_text,
+            handled_locally=False,
+        )
 
     def interrupt(self, reason: str = "barge_in") -> None:
         """Immediately clear audio/TTS queues and stop active tasks."""

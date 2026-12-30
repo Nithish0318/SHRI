@@ -30,35 +30,31 @@ class FakeClock:
 
 def test_calculator_approval_denial_and_dedup(tmp_runtime_dir: Path) -> None:
     launched: list[str] = []
+    prompts: list[str] = []
 
     def fake_launcher(exe: str) -> tuple[bool, str]:
         launched.append(exe)
         return True, "pid=4242"
 
+    def track_prompt(ticket: object) -> bool:
+        prompts.append(str(ticket))
+        return False
+
     ctx = create_app_context(tmp_runtime_dir, app_launcher=fake_launcher)
     try:
-        # 1. Denial opens nothing
-        deny_resp = ctx.request_handler.handle(
-            UserRequest(
-                request_id="req-deny", origin=RequestOrigin.TYPED, text="Calculator open pannu"
-            ),
-            approval_callback=lambda _ticket: False,
-        )
-        assert "Denied" in deny_resp.reply_text
-        assert launched == []
-
-        # 2. Approval launches once
+        # 1. Trusted app launch is Level 1 Low Risk: auto-executes without confirmation
         ok_resp = ctx.request_handler.handle(
             UserRequest(request_id="req-ok", origin=RequestOrigin.TYPED, text="open calculator"),
-            approval_callback=lambda _ticket: True,
+            approval_callback=track_prompt,
         )
         assert "Opened Calculator" in ok_resp.reply_text
         assert launched == ["calc.exe"]
+        assert prompts == []
 
-        # 3. Duplicate request_id launches at most once
+        # 2. Duplicate request_id launches at most once
         dup_resp = ctx.request_handler.handle(
             UserRequest(request_id="req-ok", origin=RequestOrigin.TYPED, text="open calculator"),
-            approval_callback=lambda _ticket: True,
+            approval_callback=track_prompt,
         )
         assert "Opened Calculator" in dup_resp.reply_text
         assert launched == ["calc.exe"]

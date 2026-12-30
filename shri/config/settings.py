@@ -62,6 +62,23 @@ class Settings(BaseModel):
     cloud_fallback: bool = False
     microphone_muted: bool = True
     wake_word_enabled: bool = False
+    wake_word_model: str = "hey_jarvis"
+    wake_word_sensitivity: float = Field(default=0.5, ge=0.05, le=0.95)
+    audio_input_device: str | None = None
+    audio_output_device: str | None = None
+    input_sensitivity: float = Field(default=0.5, ge=0.05, le=1.0)
+    tts_enabled: bool = True
+    tts_engine: str = "win32_sapi"
+    tts_voice: str | None = None
+    tts_speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    tts_volume: float = Field(default=0.9, ge=0.0, le=1.0)
+    tts_pitch: int = Field(default=0, ge=-10, le=10)
+    tts_female_only: bool = True
+    voice_idle_timeout_seconds: int = Field(default=120, ge=10, le=600)
+    tinyasr_dll_path: str | None = None
+    tinyasr_model_dir: str | None = None
+    gemini_live_enabled: bool = False
+    gemini_live_voice: str = "Aoede"
     monitoring_mode: MonitoringModeChoice = "off"
     monitoring_session_minutes: int = Field(default=15, ge=1, le=120)
     capture_interval_seconds: int = Field(default=2, ge=1, le=60)

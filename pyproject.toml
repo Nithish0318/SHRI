@@ -27,6 +27,7 @@ monitoring = [
 voice = [
     "sounddevice>=0.4.6",
     "numpy>=1.26",
+    "openwakeword>=0.6.0",
 ]
 providers = [
     "google-genai>=1.0",

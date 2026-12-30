@@ -14,8 +14,10 @@ from shri.core.models import ProviderCapability, RequestOrigin, UserRequest
 from shri.core.ports import NoteRepository, ReminderRepository
 from shri.core.state import AssistantState
 from shri.security.approvals import ApprovalTicket
+from shri.security.permission_manager import ApprovalCallback, PermissionManager
 from shri.services.lifecycle import AssistantController
 from shri.services.usage import UsageTracker
+from shri.voice.worker import VoiceService
 
 
 class StudioPresenter:
@@ -42,6 +44,8 @@ class StudioPresenter:
         on_chatgpt_signin: Callable[[], str] | None = None,
         on_chatgpt_disconnect: Callable[[], str] | None = None,
         on_appearance_changed: Callable[[AppearanceSettings], None] | None = None,
+        voice_service: VoiceService | None = None,
+        permission_manager: PermissionManager | None = None,
         initial_oauth_status: str = "Not connected",
     ) -> None:
         self._controller = controller
@@ -62,6 +66,8 @@ class StudioPresenter:
         self._on_chatgpt_signin = on_chatgpt_signin
         self._on_chatgpt_disconnect = on_chatgpt_disconnect
         self._on_appearance_changed = on_appearance_changed
+        self._voice_service = voice_service
+        self._permission_manager = permission_manager
 
         self._lock = threading.RLock()
         self._revision = 1
@@ -89,6 +95,9 @@ class StudioPresenter:
                     "previewText": ticket.preview_text,
                     "source": ticket.source,
                     "target": ticket.target,
+                    "riskLevel": ticket.risk_level,
+                    "scopeKey": ticket.scope_key,
+                    "allowedDecisions": list(ticket.allowed_decisions),
                 }
             self._revision += 1
 
@@ -112,7 +121,7 @@ class StudioPresenter:
             return {
                 "inputLevel": self._input_level,
                 "outputLevel": self._output_level,
-                "isApproximate": True,
+                "isApproximate": self._voice_service is None,
             }
 
     def _provider_label(self, provider_id: str, cloud_enabled: bool) -> str:
@@ -201,7 +210,51 @@ class StudioPresenter:
                 ],
                 "conversation": list(self._conversation),
                 "appearance": settings.appearance.model_dump(mode="json"),
+                "voice": {
+                    "wakeWordEnabled": settings.wake_word_enabled,
+                    "wakeWordModel": settings.wake_word_model,
+                    "wakeWordSensitivity": settings.wake_word_sensitivity,
+                    "audioInputDevice": settings.audio_input_device,
+                    "audioOutputDevice": settings.audio_output_device,
+                    "inputSensitivity": settings.input_sensitivity,
+                    "ttsEnabled": settings.tts_enabled,
+                    "ttsEngine": settings.tts_engine,
+                    "ttsVoice": settings.tts_voice,
+                    "ttsSpeed": settings.tts_speed,
+                    "ttsVolume": settings.tts_volume,
+                    "ttsPitch": settings.tts_pitch,
+                    "ttsFemaleOnly": settings.tts_female_only,
+                    "idleTimeoutSeconds": settings.voice_idle_timeout_seconds,
+                    "geminiLiveEnabled": settings.gemini_live_enabled,
+                    "geminiLiveVoice": settings.gemini_live_voice,
+                    **(
+                        self._voice_service.status()
+                        if self._voice_service is not None
+                        else {
+                            "capturing": False,
+                            "inputDevices": [],
+                            "outputDevices": [],
+                            "voices": [],
+                            "ttsVoices": [],
+                            "ttsEngines": [],
+                            "ttsReady": True,
+                            "ttsSelectedVoice": None,
+                            "ttsSetupMessage": None,
+                            "geminiLiveVoices": ["Aoede", "Kore", "Leda", "Zephyr"],
+                            "tinyasrReady": False,
+                            "tinyasrStatus": "Voice service not attached",
+                            "wakeReady": False,
+                            "wakeStatus": "Voice service not attached",
+                            "geminiLiveConnected": False,
+                        }
+                    ),
+                },
                 "pendingApproval": self._pending_approval,
+                "toolPermissions": (
+                    self._permission_manager.list_permissions_state()
+                    if self._permission_manager is not None
+                    else {"policies": [], "storedApprovals": []}
+                ),
                 "activeTask": self._active_task,
                 "lastError": self._last_error,
             }
@@ -252,7 +305,7 @@ class StudioPresenter:
     def handle_local_or_prepare_route(
         self,
         text: str,
-        approval_callback: Callable[[ApprovalTicket], bool],
+        approval_callback: ApprovalCallback,
     ) -> tuple[bool, str, UserRequest, str]:
         """Run local RequestHandler; returns (handled, reply_text, request, provider_id)."""
         settings = self._get_settings()
@@ -290,6 +343,18 @@ class StudioPresenter:
     def toggle_mic(self, muted: bool | None = None) -> bool:
         current = self._controller.permissions.microphone_muted
         target = (not current) if muted is None else bool(muted)
+        if self._voice_service is not None:
+            if not target:
+                ok, err = self._voice_service.start_listening()
+                if not ok:
+                    self.set_error(err or "Failed to start microphone.")
+                    self.bump_revision()
+                    return True
+                self.bump_revision()
+                return False
+            self._voice_service.stop_listening()
+            self.bump_revision()
+            return True
         self._controller.update_permissions(microphone_muted=target)
         if not target and self._controller.state == AssistantState.IDLE:
             self._controller.set_state(AssistantState.LISTENING)
@@ -306,6 +371,9 @@ class StudioPresenter:
         return mode
 
     def stop_all(self, reason: str = "studio_stop_all") -> int:
+        if self._voice_service is not None:
+            self._voice_service.interrupt(reason)
+            self._voice_service.stop_listening()
         count = self._controller.stop_all(reason)
         with self._lock:
             self._active_task = None
@@ -394,5 +462,71 @@ class StudioPresenter:
         updated = settings.model_copy(update=updates)
         self._settings_store.save(updated)
         self._update_settings(updated)
+        if self._voice_service is not None:
+            self._voice_service.apply_settings(updated)
         self.bump_revision()
         return {"owner": updated.owner, "language": updated.language}
+
+    def update_voice_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
+        settings = self._get_settings()
+        mapping = {
+            "wakeWordEnabled": "wake_word_enabled",
+            "wakeWordModel": "wake_word_model",
+            "wakeWordSensitivity": "wake_word_sensitivity",
+            "audioInputDevice": "audio_input_device",
+            "audioOutputDevice": "audio_output_device",
+            "inputSensitivity": "input_sensitivity",
+            "ttsEnabled": "tts_enabled",
+            "ttsEngine": "tts_engine",
+            "ttsVoice": "tts_voice",
+            "ttsSpeed": "tts_speed",
+            "ttsVolume": "tts_volume",
+            "ttsPitch": "tts_pitch",
+            "ttsFemaleOnly": "tts_female_only",
+            "idleTimeoutSeconds": "voice_idle_timeout_seconds",
+            "geminiLiveEnabled": "gemini_live_enabled",
+            "geminiLiveVoice": "gemini_live_voice",
+            "language": "language",
+        }
+        updates: dict[str, Any] = {}
+        for js_key, py_key in mapping.items():
+            if js_key in payload:
+                updates[py_key] = payload[js_key]
+        if updates:
+            settings = settings.model_copy(update=updates)
+            self._settings_store.save(settings)
+            self._update_settings(settings)
+            if self._voice_service is not None:
+                self._voice_service.apply_settings(settings)
+        self.bump_revision()
+        return self.snapshot()["voice"]  # type: ignore[no-any-return]
+
+    def test_microphone(self) -> dict[str, Any]:
+        if self._voice_service is None:
+            return {"ok": False, "error": "Voice service unavailable."}
+        return self._voice_service.test_microphone()
+
+    def test_speaker(self) -> dict[str, Any]:
+        if self._voice_service is None:
+            return {"ok": False, "error": "Voice service unavailable."}
+        return self._voice_service.test_speaker()
+
+    def revoke_permission(self, tool_id: str, scope_key: str) -> dict[str, Any]:
+        if self._permission_manager is None:
+            return {"revoked": False, "toolPermissions": {"policies": [], "storedApprovals": []}}
+        revoked = self._permission_manager.revoke_approval(tool_id, scope_key)
+        self.bump_revision()
+        return {
+            "revoked": revoked,
+            "toolPermissions": self._permission_manager.list_permissions_state(),
+        }
+
+    def revoke_all_permissions(self) -> dict[str, Any]:
+        if self._permission_manager is None:
+            return {"count": 0, "toolPermissions": {"policies": [], "storedApprovals": []}}
+        count = self._permission_manager.revoke_all_approvals()
+        self.bump_revision()
+        return {
+            "count": count,
+            "toolPermissions": self._permission_manager.list_permissions_state(),
+        }

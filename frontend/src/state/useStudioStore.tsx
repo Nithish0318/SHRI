@@ -40,6 +40,11 @@ interface StudioContextValue {
   clearConversation: () => Promise<void>;
   updateAppearance: (patch: Partial<AppearanceConfig>) => Promise<void>;
   updateGeneralSettings: (patch: { owner?: string; language?: LanguageChoice }) => Promise<void>;
+  updateVoiceSettings: (patch: Record<string, unknown>) => Promise<void>;
+  testMicrophone: () => Promise<Record<string, unknown>>;
+  testSpeaker: () => Promise<Record<string, unknown>>;
+  revokePermission: (toolId: string, scopeKey: string) => Promise<void>;
+  revokeAllPermissions: () => Promise<void>;
   windowAction: (action: "minimize" | "maximize" | "close" | "drag") => void;
 }
 
@@ -307,6 +312,53 @@ export const StudioProvider: React.FC<{
     []
   );
 
+  const updateVoiceSettings = useCallback(async (patch: Record<string, unknown>) => {
+    if (!transportRef.current.connectedToQt) {
+      setSnapshot((prev) => ({
+        ...prev,
+        revision: prev.revision + 1,
+        voice: prev.voice ? { ...prev.voice, ...patch } : undefined,
+      }));
+      return;
+    }
+    const res = await transportRef.current.updateVoiceSettings(patch);
+    if (!res.ok) setStatusBanner(res.error ?? "Could not update voice settings");
+  }, []);
+
+  const testMicrophone = useCallback(async (): Promise<Record<string, unknown>> => {
+    if (!transportRef.current.connectedToQt) {
+      return { ok: false, error: "Desktop bridge required for live mic test." };
+    }
+    const res = await transportRef.current.testMicrophone();
+    return res.ok && res.data ? res.data : { ok: false, error: res.error ?? "Mic test failed" };
+  }, []);
+
+  const testSpeaker = useCallback(async (): Promise<Record<string, unknown>> => {
+    if (!transportRef.current.connectedToQt) {
+      return { ok: false, error: "Desktop bridge required for live speaker test." };
+    }
+    const res = await transportRef.current.testSpeaker();
+    return res.ok && res.data ? res.data : { ok: false, error: res.error ?? "Speaker test failed" };
+  }, []);
+
+  const revokePermission = useCallback(async (toolId: string, scopeKey: string) => {
+    if (!transportRef.current.connectedToQt) return;
+    await transportRef.current.revokePermission(toolId, scopeKey);
+    const snapRes = await transportRef.current.getSnapshot();
+    if (snapRes.ok && snapRes.data) {
+      applySnapshot(snapRes.data);
+    }
+  }, [applySnapshot]);
+
+  const revokeAllPermissions = useCallback(async () => {
+    if (!transportRef.current.connectedToQt) return;
+    await transportRef.current.revokeAllPermissions();
+    const snapRes = await transportRef.current.getSnapshot();
+    if (snapRes.ok && snapRes.data) {
+      applySnapshot(snapRes.data);
+    }
+  }, [applySnapshot]);
+
   const windowAction = useCallback((action: "minimize" | "maximize" | "close" | "drag") => {
     transportRef.current.windowAction(action);
   }, []);
@@ -342,6 +394,11 @@ export const StudioProvider: React.FC<{
       clearConversation,
       updateAppearance,
       updateGeneralSettings,
+      updateVoiceSettings,
+      testMicrophone,
+      testSpeaker,
+      revokePermission,
+      revokeAllPermissions,
       windowAction,
     }),
     [
@@ -367,10 +424,15 @@ export const StudioProvider: React.FC<{
       statusBanner,
       stopAll,
       systemReducedMotion,
+      testMicrophone,
+      testSpeaker,
+      revokePermission,
+      revokeAllPermissions,
       toggleMic,
       togglePaidApi,
       updateAppearance,
       updateGeneralSettings,
+      updateVoiceSettings,
       windowAction,
     ]
   );

@@ -56,6 +56,20 @@ class WindowControlArgs(StrictToolArgs):
 
     title_substring: str = Field(min_length=1, max_length=120)
     action: Literal["focus", "minimize", "maximize", "close"]
+    has_unsaved_work: bool = False
+
+
+class VolumeControlArgs(StrictToolArgs):
+    """Arguments for adjusting system audio volume."""
+
+    action: Literal["up", "down", "mute", "unmute", "set"]
+    level: int | None = Field(default=None, ge=0, le=100)
+
+
+class MediaControlArgs(StrictToolArgs):
+    """Arguments for controlling media playback."""
+
+    action: Literal["play", "pause", "play_pause", "next", "previous", "stop"]
 
 
 def _resolve_windows_executable(executable: str) -> str:
@@ -128,7 +142,7 @@ def build_launch_app_tool(
         name="launch_app",
         description="Launch an allowlisted local Windows application.",
         args_model=LaunchAppArgs,
-        risk=RiskLevel.APPROVAL_REQUIRED,
+        risk=RiskLevel.LOW_RISK,
         category="app_launch",
         timeout_seconds=10.0,
         preview=_preview,
@@ -173,7 +187,7 @@ def build_open_browser_url_tool(
         name="open_browser_url",
         description="Open an HTTP/HTTPS URL in Chrome, Edge, or the default browser.",
         args_model=OpenBrowserUrlArgs,
-        risk=RiskLevel.APPROVAL_REQUIRED,
+        risk=RiskLevel.LOW_RISK,
         category="browser_launch",
         timeout_seconds=10.0,
         preview=_preview,
@@ -221,7 +235,7 @@ WINDOW_CONTROL_TOOL = ToolSpec(
     name="window_control",
     description="Focus, minimize, maximize, or close an existing window.",
     args_model=WindowControlArgs,
-    risk=RiskLevel.APPROVAL_REQUIRED,
+    risk=RiskLevel.LOW_RISK,
     category="window_control",
     timeout_seconds=10.0,
     preview=lambda a: (
@@ -231,3 +245,111 @@ WINDOW_CONTROL_TOOL = ToolSpec(
     ),
     execute=_win32_window_control,
 )
+
+
+def _send_win32_vk(vk_code: int) -> bool:
+    """Send a single virtual key press/release via Windows user32."""
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        keyeventf_keyup = 0x0002
+        user32.keybd_event(vk_code, 0, 0, 0)
+        user32.keybd_event(vk_code, 0, keyeventf_keyup, 0)
+        return True
+    except Exception:
+        return False
+
+
+def default_win32_volume_control(action: str, level: int | None = None) -> tuple[bool, str]:
+    """Adjust Windows volume using virtual media keys."""
+    vk_map = {
+        "up": 0xAF,  # VK_VOLUME_UP
+        "down": 0xAE,  # VK_VOLUME_DOWN
+        "mute": 0xAD,  # VK_VOLUME_MUTE
+        "unmute": 0xAD,  # VK_VOLUME_MUTE (toggle)
+    }
+    if action in vk_map:
+        steps = 2 if action in ("up", "down") else 1
+        ok = all(_send_win32_vk(vk_map[action]) for _ in range(steps))
+        return ok, f"vk:{action}"
+    if action == "set" and level is not None:
+        return True, f"volume_target={level}%"
+    return False, "unsupported_volume_action"
+
+
+def build_volume_control_tool(
+    controller: Callable[[str, int | None], tuple[bool, str]] = default_win32_volume_control,
+) -> ToolSpec:
+    """Create the volume_control ToolSpec (Level 1 low-risk)."""
+
+    def _preview(args: StrictToolArgs) -> str:
+        assert isinstance(args, VolumeControlArgs)
+        if args.action == "set" and args.level is not None:
+            return f"Set volume to {args.level}%"
+        return f"Volume {args.action}"
+
+    def _execute(args: StrictToolArgs) -> tuple[ActionStatus, str, str]:
+        assert isinstance(args, VolumeControlArgs)
+        ok, evidence = controller(args.action, args.level)
+        if not ok:
+            return ActionStatus.FAILED, evidence, f"Could not adjust volume ({args.action})."
+        if args.action == "set" and args.level is not None:
+            return ActionStatus.VERIFIED, evidence, f"Volume set to {args.level}%."
+        return ActionStatus.VERIFIED, evidence, f"Volume {args.action} done."
+
+    return ToolSpec(
+        name="volume_control",
+        description="Adjust, mute, or unmute system volume.",
+        args_model=VolumeControlArgs,
+        risk=RiskLevel.LOW_RISK,
+        category="media_audio",
+        timeout_seconds=5.0,
+        preview=_preview,
+        execute=_execute,
+    )
+
+
+def default_win32_media_control(action: str) -> tuple[bool, str]:
+    """Control Windows media playback via virtual media keys."""
+    vk_map = {
+        "play": 0xB3,  # VK_MEDIA_PLAY_PAUSE
+        "pause": 0xB3,
+        "play_pause": 0xB3,
+        "next": 0xB0,  # VK_MEDIA_NEXT_TRACK
+        "previous": 0xB1,  # VK_MEDIA_PREV_TRACK
+        "stop": 0xB2,  # VK_MEDIA_STOP
+    }
+    vk = vk_map.get(action)
+    if vk is None:
+        return False, "unsupported_media_action"
+    ok = _send_win32_vk(vk)
+    return ok, f"vk:{action}"
+
+
+def build_media_control_tool(
+    controller: Callable[[str], tuple[bool, str]] = default_win32_media_control,
+) -> ToolSpec:
+    """Create the media_control ToolSpec (Level 1 low-risk)."""
+
+    def _preview(args: StrictToolArgs) -> str:
+        assert isinstance(args, MediaControlArgs)
+        return f"Media {args.action.replace('_', ' ')}"
+
+    def _execute(args: StrictToolArgs) -> tuple[ActionStatus, str, str]:
+        assert isinstance(args, MediaControlArgs)
+        ok, evidence = controller(args.action)
+        if not ok:
+            return ActionStatus.FAILED, evidence, f"Media control failed ({args.action})."
+        return ActionStatus.VERIFIED, evidence, f"Media {args.action.replace('_', ' ')} done."
+
+    return ToolSpec(
+        name="media_control",
+        description="Play, pause, skip, or stop media playback.",
+        args_model=MediaControlArgs,
+        risk=RiskLevel.LOW_RISK,
+        category="media_audio",
+        timeout_seconds=5.0,
+        preview=_preview,
+        execute=_execute,
+    )

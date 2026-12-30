@@ -1,6 +1,6 @@
 import React, { useState } from "react";
-import { KeyRound, Mic, MicOff, Monitor, MonitorOff, ShieldCheck } from "lucide-react";
-import type { MonitoringMode } from "../bridge/contracts";
+import { KeyRound, Lock, Mic, MicOff, Monitor, MonitorOff, ShieldAlert, ShieldCheck, Trash2 } from "lucide-react";
+import type { MonitoringMode, ToolPolicyItem } from "../bridge/contracts";
 import { useStudio } from "../state/useStudioStore";
 
 export const PrivacyPanel: React.FC = () => {
@@ -12,7 +12,18 @@ export const PrivacyPanel: React.FC = () => {
     saveApiKey,
     chatgptSignin,
     chatgptDisconnect,
+    revokePermission,
+    revokeAllPermissions,
   } = useStudio();
+
+  const toolPolicies = snapshot.toolPermissions?.policies ?? [];
+  const storedApprovals = snapshot.toolPermissions?.storedApprovals ?? [];
+  const riskLabel: Record<ToolPolicyItem["riskLevel"], string> = {
+    low_risk: "Level 1 · Auto Execute",
+    medium_risk: "Level 2 · Configurable",
+    high_risk: "Level 3 · Always Confirm",
+    blocked: "Disabled by Policy",
+  };
 
   const [geminiKey, setGeminiKey] = useState("");
   const [openaiKey, setOpenaiKey] = useState("");
@@ -167,6 +178,106 @@ export const PrivacyPanel: React.FC = () => {
             </button>
           </div>
           {keyStatus && <div style={{ fontSize: 12, color: "var(--status-ok)" }}>{keyStatus}</div>}
+        </div>
+      </section>
+
+      {/* Settings > Privacy > Permissions */}
+      <section style={cardStyle} aria-label="Permissions">
+        <div style={{ ...rowBetween, marginBottom: 10 }}>
+          <h3 style={{ ...sectionTitle, margin: 0 }}>Permissions</h3>
+          {storedApprovals.length > 0 && (
+            <button
+              type="button"
+              onClick={() => void revokeAllPermissions()}
+              style={neutralBtn}
+            >
+              <Trash2 size={12} /> Revoke All
+            </button>
+          )}
+        </div>
+
+        {/* Stored Level 2 Approvals */}
+        <div style={{ marginBottom: 12 }}>
+          <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 6 }}>
+            Stored Approvals ({storedApprovals.length})
+          </div>
+          {storedApprovals.length === 0 ? (
+            <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+              No stored session or scope approvals.
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {storedApprovals.map((grant) => (
+                <div
+                  key={`${grant.toolId}:${grant.scopeKey}`}
+                  style={{
+                    ...rowBetween,
+                    padding: "8px 10px",
+                    borderRadius: 8,
+                    background: "rgba(255,255,255,0.04)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                      {grant.toolId} <span style={{ color: "var(--text-muted)", fontWeight: 400 }}>({grant.scopeKey})</span>
+                    </div>
+                    <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                      {grant.persistent ? "Always allowed for scope" : "Allowed for this session"}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void revokePermission(grant.toolId, grant.scopeKey)}
+                    style={neutralBtn}
+                  >
+                    Revoke
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Categorized Tool Policy Registry */}
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <div style={{ fontSize: 12, color: "var(--text-secondary)", marginBottom: 2 }}>
+            Tool Risk Policies
+          </div>
+          {toolPolicies.map((policy) => (
+            <div
+              key={policy.toolId}
+              style={{
+                ...rowBetween,
+                padding: "7px 10px",
+                borderRadius: 8,
+                background: "rgba(255,255,255,0.03)",
+                border: "1px solid var(--border-subtle)",
+              }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 600, display: "flex", alignItems: "center", gap: 6 }}>
+                  {policy.protected ? <Lock size={12} color="#f87171" /> : <ShieldAlert size={12} color="var(--accent-primary)" />}
+                  <span>{policy.displayName}</span>
+                </div>
+                <div style={{ fontSize: 11, color: "var(--text-muted)" }}>
+                  {policy.category.replace(/_/g, " ")} · {riskLabel[policy.riskLevel]}
+                </div>
+              </div>
+              <span
+                style={{
+                  fontSize: 10.5,
+                  padding: "3px 7px",
+                  borderRadius: 6,
+                  background: policy.protected ? "rgba(248,113,113,0.14)" : "rgba(255,255,255,0.06)",
+                  color: policy.protected ? "#fca5a5" : "var(--text-secondary)",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {policy.protected ? "Protected" : policy.riskLevel === "low_risk" ? "Auto" : "Ask / Scope"}
+              </span>
+            </div>
+          ))}
         </div>
       </section>
     </div>

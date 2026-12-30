@@ -15,7 +15,11 @@ class RequestOrigin(StrEnum):
 
     TYPED = "typed"
     SPOKEN = "spoken"
+    AI_TOOL = "ai_tool"
     SYSTEM = "system"
+    WEB_CONTENT = "web_content"
+    OCR_TEXT = "ocr_text"
+    SCREEN_CONTENT = "screen_content"
 
 
 class ActionStatus(StrEnum):

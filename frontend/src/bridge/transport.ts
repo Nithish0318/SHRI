@@ -245,6 +245,41 @@ export class StudioTransport {
     return parseBridgeResponse(await Promise.resolve(this.bridge.updateGeneralSettings(JSON.stringify(payload))));
   }
 
+  async updateVoiceSettings(payload: Record<string, unknown>): Promise<BridgeResult> {
+    if (!this.bridge?.updateVoiceSettings) {
+      return { ok: false, error: "Bridge not connected" };
+    }
+    return parseBridgeResponse(await Promise.resolve(this.bridge.updateVoiceSettings(JSON.stringify(payload))));
+  }
+
+  async testMicrophone(): Promise<BridgeResult<Record<string, unknown>>> {
+    if (!this.bridge?.testMicrophone) {
+      return { ok: false, error: "Bridge not connected" };
+    }
+    return parseBridgeResponse(await Promise.resolve(this.bridge.testMicrophone()));
+  }
+
+  async testSpeaker(): Promise<BridgeResult<Record<string, unknown>>> {
+    if (!this.bridge?.testSpeaker) {
+      return { ok: false, error: "Bridge not connected" };
+    }
+    return parseBridgeResponse(await Promise.resolve(this.bridge.testSpeaker()));
+  }
+
+  async revokePermission(toolId: string, scopeKey: string): Promise<BridgeResult> {
+    if (!this.bridge?.revokePermission) {
+      return { ok: false, error: "Bridge not connected" };
+    }
+    return parseBridgeResponse(await Promise.resolve(this.bridge.revokePermission(toolId, scopeKey)));
+  }
+
+  async revokeAllPermissions(): Promise<BridgeResult> {
+    if (!this.bridge?.revokeAllPermissions) {
+      return { ok: false, error: "Bridge not connected" };
+    }
+    return parseBridgeResponse(await Promise.resolve(this.bridge.revokeAllPermissions()));
+  }
+
   windowAction(action: "minimize" | "maximize" | "close" | "drag"): void {
     this.bridge?.windowAction(action);
   }

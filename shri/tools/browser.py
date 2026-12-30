@@ -94,7 +94,7 @@ def build_open_page_tool(
         name="browser_open_page",
         description="Open a URL in an isolated browser profile and return a read-only summary.",
         args_model=OpenPageArgs,
-        risk=RiskLevel.APPROVAL_REQUIRED,
+        risk=RiskLevel.MEDIUM_RISK,
         category="browser_read",
         timeout_seconds=15.0,
         preview=_preview,

@@ -5,7 +5,7 @@ import { useStudio } from "../../state/useStudioStore";
 import { resolveQualityBudget } from "./qualityBudget";
 import { NeuralOrbScene } from "../neural-orb/NeuralOrbScene";
 import { LivingUniverseScene } from "../living-universe/LivingUniverseScene";
-import { DigitalSoulScene } from "../digital-soul/DigitalSoulScene";
+import { DigitalSoulBackdrop, DigitalSoulScene } from "../digital-soul/DigitalSoulScene";
 
 const AdaptiveCameraAndFps: React.FC<{
   drawerOpen: boolean;
@@ -92,7 +92,18 @@ export const SceneHost: React.FC<{ isCompact: boolean }> = ({ isCompact }) => {
   const drawerOpen = !isCompact && activeTab !== "home";
 
   if (contextLost) {
-    return <StaticFallbackArt theme={activeTheme} />;
+    return activeTheme === "digital-soul" ? (
+      <DigitalSoulBackdrop
+        assistantState={snapshot.assistantState}
+        micMuted={snapshot.permissions.microphoneMuted}
+        inputLevel={audioLevels.inputLevel}
+        outputLevel={audioLevels.outputLevel}
+        reducedMotion={effectiveReducedMotion}
+        drawerOpen={drawerOpen}
+      />
+    ) : (
+      <StaticFallbackArt theme={activeTheme} />
+    );
   }
 
   return (
@@ -105,13 +116,24 @@ export const SceneHost: React.FC<{ isCompact: boolean }> = ({ isCompact }) => {
         pointerEvents: "none",
       }}
     >
+      {activeTheme === "digital-soul" && (
+        <DigitalSoulBackdrop
+          assistantState={snapshot.assistantState}
+          micMuted={snapshot.permissions.microphoneMuted}
+          inputLevel={audioLevels.inputLevel}
+          outputLevel={audioLevels.outputLevel}
+          reducedMotion={effectiveReducedMotion}
+          drawerOpen={drawerOpen}
+        />
+      )}
       <Canvas
         dpr={budget.dpr}
         camera={{ position: [0, 0, 5.2], fov: 42, near: 0.1, far: 100 }}
         frameloop={effectiveReducedMotion ? "demand" : "always"}
+        style={{ position: "relative", zIndex: 1, background: "transparent" }}
         gl={{
           antialias: budget.quality !== "low",
-          alpha: false,
+          alpha: activeTheme === "digital-soul",
           powerPreference: "high-performance",
         }}
         onCreated={({ gl }) => {

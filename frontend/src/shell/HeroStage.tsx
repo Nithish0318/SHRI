@@ -46,7 +46,7 @@ export const HeroStage: React.FC<{ isCompact: boolean }> = ({ isCompact }) => {
         flexDirection: "column",
         alignItems: "center",
         justifyContent: "flex-end",
-        paddingBottom: isCompact ? 12 : 26,
+        paddingBottom: isCompact ? 12 : 30,
         pointerEvents: "none",
       }}
     >
@@ -56,7 +56,7 @@ export const HeroStage: React.FC<{ isCompact: boolean }> = ({ isCompact }) => {
           display: "flex",
           flexDirection: "column",
           alignItems: "center",
-          gap: isCompact ? 6 : 10,
+          gap: isCompact ? 8 : 12,
           textAlign: "center",
           padding: "0 20px",
         }}
@@ -64,12 +64,12 @@ export const HeroStage: React.FC<{ isCompact: boolean }> = ({ isCompact }) => {
         <h1
           style={{
             margin: 0,
-            fontSize: isCompact ? "clamp(26px, 6vw, 34px)" : "clamp(32px, 4.2vw, 48px)",
-            fontWeight: 600,
-            letterSpacing: "-0.02em",
-            lineHeight: 1.15,
+            fontSize: isCompact ? "clamp(28px, 6vw, 36px)" : "clamp(36px, 4.4vw, 50px)",
+            fontWeight: 500,
+            letterSpacing: "-0.025em",
+            lineHeight: 1.12,
             color: "#FFFFFF",
-            textShadow: "0 4px 24px rgba(0, 0, 0, 0.75)",
+            textShadow: "0 4px 28px rgba(0, 0, 0, 0.82)",
           }}
         >
           {greeting}
@@ -87,9 +87,9 @@ export const HeroStage: React.FC<{ isCompact: boolean }> = ({ isCompact }) => {
           role="status"
           aria-live="polite"
           style={{
-            fontSize: 13.5,
+            fontSize: 14.5,
             fontWeight: 400,
-            color: isApproval ? "#fbbf24" : "var(--text-secondary)",
+            color: isApproval ? "#fbbf24" : "rgba(235, 228, 248, 0.86)",
             textShadow: "0 2px 12px rgba(0, 0, 0, 0.85)",
             display: "flex",
             alignItems: "center",

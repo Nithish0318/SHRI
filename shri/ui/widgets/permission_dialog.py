@@ -1,4 +1,4 @@
-"""Reusable one-use action approval dialog."""
+"""Reusable risk-aware action approval dialog."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from shri.security.approvals import ApprovalTicket
+from shri.security.policy import PermissionDecision
 
 
 class PermissionDialog(QDialog):
@@ -19,10 +20,23 @@ class PermissionDialog(QDialog):
 
     def __init__(self, ticket: ApprovalTicket, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.decision: PermissionDecision = PermissionDecision.DENY
         self.setWindowTitle("SHRI Action Approval")
-        self.setMinimumWidth(400)
+        self.setMinimumWidth(440)
 
         layout = QVBoxLayout(self)
+
+        is_high = ticket.risk_level == "high_risk"
+        risk_badge = QLabel(
+            "HIGH RISK — ALWAYS CONFIRM" if is_high else "MEDIUM RISK — CONFIGURABLE"
+        )
+        risk_badge.setStyleSheet(
+            "font-weight: 700; font-size: 11px; color: #F87171;"
+            if is_high
+            else "font-weight: 700; font-size: 11px; color: #FBBF24;"
+        )
+        layout.addWidget(risk_badge)
+
         title = QLabel(f"Approve action: {ticket.tool_id}")
         title.setStyleSheet("font-weight: 600; font-size: 14px;")
         layout.addWidget(title)
@@ -31,19 +45,43 @@ class PermissionDialog(QDialog):
         preview.setWordWrap(True)
         layout.addWidget(preview)
 
-        meta = QLabel(f"Source: {ticket.source} | Target: {ticket.target}")
+        scope_line = f"Scope: {ticket.scope_key or ticket.tool_id} | Source: {ticket.source} | Target: {ticket.target}"
+        meta = QLabel(scope_line)
         meta.setStyleSheet("color: #8B949E; font-size: 11px;")
+        meta.setWordWrap(True)
         layout.addWidget(meta)
 
         btn_row = QHBoxLayout()
-        deny_btn = QPushButton("Cancel")
-        deny_btn.clicked.connect(self.reject)
-
-        allow_btn = QPushButton("Approve")
-        allow_btn.setObjectName("primaryBtn")
-        allow_btn.clicked.connect(self.accept)
-
-        btn_row.addStretch()
+        deny_btn = QPushButton("Deny")
+        deny_btn.clicked.connect(lambda: self._choose(PermissionDecision.DENY, accept=False))
         btn_row.addWidget(deny_btn)
-        btn_row.addWidget(allow_btn)
+        btn_row.addStretch()
+
+        allowed = set(ticket.allowed_decisions)
+        if not is_high and PermissionDecision.ALLOW_ALWAYS_SCOPE.value in allowed:
+            always_btn = QPushButton("Always allow for this scope")
+            always_btn.clicked.connect(
+                lambda: self._choose(PermissionDecision.ALLOW_ALWAYS_SCOPE, accept=True)
+            )
+            btn_row.addWidget(always_btn)
+
+        if not is_high and PermissionDecision.ALLOW_SESSION.value in allowed:
+            session_btn = QPushButton("Allow for this session")
+            session_btn.clicked.connect(
+                lambda: self._choose(PermissionDecision.ALLOW_SESSION, accept=True)
+            )
+            btn_row.addWidget(session_btn)
+
+        once_btn = QPushButton("Allow once")
+        once_btn.setObjectName("primaryBtn")
+        once_btn.clicked.connect(lambda: self._choose(PermissionDecision.ALLOW_ONCE, accept=True))
+        btn_row.addWidget(once_btn)
+
         layout.addLayout(btn_row)
+
+    def _choose(self, decision: PermissionDecision, *, accept: bool) -> None:
+        self.decision = decision
+        if accept:
+            self.accept()
+        else:
+            self.reject()
