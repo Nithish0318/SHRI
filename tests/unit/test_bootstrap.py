@@ -41,13 +41,13 @@ def test_settings_reject_unknown_and_incompatible_fields(tmp_runtime_dir: Path) 
         Settings.model_validate({"unknown_key": 123})
 
     with pytest.raises(ValidationError):
-        Settings(cloud_fallback=True, paid_api_enabled=False)
+        Settings(owner="Nithish", assistant="SHRI", cloud_fallback=True, paid_api_enabled=False)
 
     with pytest.raises(ValidationError):
-        Settings(provider="gemini", paid_api_enabled=False)
+        Settings(owner="Nithish", assistant="SHRI", provider="gemini", paid_api_enabled=False)
 
     with pytest.raises(ValidationError):
-        Settings(timezone="Invalid/Timezone")
+        Settings(owner="Nithish", assistant="SHRI", timezone="Invalid/Timezone")
 
     store = SettingsStore(tmp_runtime_dir / "settings.json")
     store.load()
@@ -91,6 +91,44 @@ def test_credential_vault_rejects_fail_backend(monkeypatch: pytest.MonkeyPatch) 
 
     with pytest.raises(CredentialVaultError):
         vault.set_secret("api_key", "secret")
+
+
+def test_credential_vault_chunks_large_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    store: dict[tuple[str, str], str] = {}
+
+    class FakeWinKeyring:
+        pass
+
+    monkeypatch.setattr("shri.security.credentials.keyring.get_keyring", lambda: FakeWinKeyring())
+
+    def fake_set(service: str, key: str, value: str) -> None:
+        assert len(value.encode("utf-16-le")) <= 2560
+        store[(service, key)] = value
+
+    def fake_get(service: str, key: str) -> str | None:
+        return store.get((service, key))
+
+    def fake_del(service: str, key: str) -> None:
+        store.pop((service, key), None)
+
+    monkeypatch.setattr("shri.security.credentials.keyring.set_password", fake_set)
+    monkeypatch.setattr("shri.security.credentials.keyring.get_password", fake_get)
+    monkeypatch.setattr("shri.security.credentials.keyring.delete_password", fake_del)
+
+    vault = CredentialVault()
+    large_token = "jwt_" + ("x" * 3500)
+    vault.set_secret("chatgpt_plan_token", large_token)
+    assert vault.get_secret("chatgpt_plan_token") == large_token
+    assert len(store) > 2
+
+    # Overwriting with a short secret cleans up old chunks
+    vault.set_secret("chatgpt_plan_token", "short")
+    assert vault.get_secret("chatgpt_plan_token") == "short"
+    assert len(store) == 1
+
+    vault.delete_secret("chatgpt_plan_token")
+    assert vault.get_secret("chatgpt_plan_token") is None
+    assert len(store) == 0
 
 
 def test_doctor_runs_offline_without_failures(tmp_runtime_dir: Path) -> None:

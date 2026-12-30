@@ -14,6 +14,13 @@ from shri.core.ports import Clock, NoteRepository, ReminderRepository, SystemClo
 _IN_MINUTES_RE = re.compile(r"\bin\s+(\d+)\s*(?:min|mins|minute|minutes)\b", re.IGNORECASE)
 _IN_HOURS_RE = re.compile(r"\bin\s+(\d+)\s*(?:hr|hrs|hour|hours)\b", re.IGNORECASE)
 _CLOCK_TIME_RE = re.compile(r"\bat\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b", re.IGNORECASE)
+_HTTP_URL_RE = re.compile(r"https?://[^\s]+", re.IGNORECASE)
+_SITE_SHORTCUTS: dict[str, str] = {
+    "youtube": "https://www.youtube.com",
+    "google": "https://www.google.com",
+    "github": "https://github.com",
+    "gmail": "https://mail.google.com",
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +56,7 @@ class RequestHandler:
         request: UserRequest,
         *,
         approval_callback: ApprovalCallback | None = None,
+        allow_ambiguous_clarification: bool = True,
     ) -> CommandResponse:
         if request.cancellation.is_cancelled:
             return CommandResponse(
@@ -161,21 +169,15 @@ class RequestHandler:
         if lower.startswith("remind "):
             return self._handle_remind_command(request.request_id, raw[7:].strip())
 
-        # App launch commands (English + Tanglish)
-        app_id = self._match_launch_app(lower)
-        if app_id is not None:
-            if app_id == "AMBIGUOUS":
-                return CommandResponse(
-                    request_id=request.request_id,
-                    reply_text="Endha app open pannanum? (calculator, notepad, explorer)",
-                    handled_locally=True,
-                    needs_clarification=True,
-                )
+        # Browser URL / site launch commands (English + Tanglish)
+        url_match = self._match_open_url(raw, lower)
+        if url_match is not None:
+            url, browser = url_match
             res = self._tool_executor.execute_request(
                 request_id=request.request_id,
                 source=request.origin.value,
-                tool_name="launch_app",
-                raw_args={"app_id": app_id},
+                tool_name="open_browser_url",
+                raw_args={"url": url, "browser": browser},
                 cancellation=request.cancellation,
                 approval_callback=approval_callback,
             )
@@ -184,6 +186,32 @@ class RequestHandler:
                 reply_text=res.summary,
                 handled_locally=True,
             )
+
+        # App launch commands (English + Tanglish)
+        app_id = self._match_launch_app(lower)
+        if app_id is not None:
+            if app_id == "AMBIGUOUS":
+                if allow_ambiguous_clarification:
+                    return CommandResponse(
+                        request_id=request.request_id,
+                        reply_text="Endha app open pannanum? (calculator, notepad, explorer)",
+                        handled_locally=True,
+                        needs_clarification=True,
+                    )
+            else:
+                res = self._tool_executor.execute_request(
+                    request_id=request.request_id,
+                    source=request.origin.value,
+                    tool_name="launch_app",
+                    raw_args={"app_id": app_id},
+                    cancellation=request.cancellation,
+                    approval_callback=approval_callback,
+                )
+                return CommandResponse(
+                    request_id=request.request_id,
+                    reply_text=res.summary,
+                    handled_locally=True,
+                )
 
         return CommandResponse(
             request_id=request.request_id,
@@ -195,6 +223,26 @@ class RequestHandler:
             handled_locally=False,
         )
 
+    def _match_open_url(self, raw: str, lower: str) -> tuple[str, str] | None:
+        has_open_intent = (
+            lower.startswith("open ")
+            or "open pannu" in lower
+            or " in chrome" in lower
+            or " in edge" in lower
+            or "chrome la " in lower
+            or "edge la " in lower
+        )
+        if not has_open_intent:
+            return None
+        browser = "chrome" if "chrome" in lower else ("edge" if "edge" in lower else "default")
+        url_m = _HTTP_URL_RE.search(raw)
+        if url_m:
+            return url_m.group(0).rstrip(".,)"), browser
+        for keyword, target_url in _SITE_SHORTCUTS.items():
+            if re.search(rf"\b{keyword}\b", lower):
+                return target_url, browser
+        return None
+
     def _match_launch_app(self, lower: str) -> str | None:
         if "calculator" in lower or re.search(r"\bcalc\b", lower):
             return "calculator"
@@ -202,6 +250,14 @@ class RequestHandler:
             return "notepad"
         if "explorer" in lower:
             return "explorer"
+        if "chrome" in lower:
+            return "chrome"
+        if "edge" in lower:
+            return "edge"
+        if "vscode" in lower or "vs code" in lower:
+            return "vscode"
+        if "settings" in lower:
+            return "settings"
         if lower.startswith("open ") or "open pannu" in lower:
             return "AMBIGUOUS"
         return None

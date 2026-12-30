@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import urllib.error
 import urllib.request
 from collections.abc import AsyncIterator
 
@@ -66,6 +65,12 @@ class OllamaLocalProvider:
     def __init__(self, base_url: str = "http://127.0.0.1:11434", min_ram_gb: float = 4.0) -> None:
         self._base_url = base_url.rstrip("/")
         self._min_ram_gb = min_ram_gb
+        self._model_id: str | None = None
+
+    def set_model(self, model_id: str) -> None:
+        """Select the preferred local Ollama model name."""
+        if model_id.strip():
+            self._model_id = model_id.strip()
 
     @property
     def capabilities(self) -> ProviderCapability:
@@ -93,7 +98,7 @@ class OllamaLocalProvider:
             return False, f"insufficient_ram:{avail_gb:.1f}GB"
         try:
             models = self.discover_models()
-        except (OSError, urllib.error.URLError, ValueError):
+        except (OSError, ValueError):
             return False, "ollama_not_running"
         if not models:
             return False, "no_local_models_installed"
@@ -123,7 +128,7 @@ class OllamaLocalProvider:
             )
             return
         models = self.discover_models()
-        chosen = models[0]
+        chosen = self._model_id if self._model_id in models else models[0]
         body = json.dumps(
             {"model": chosen, "prompt": request.context_text, "stream": False}
         ).encode("utf-8")

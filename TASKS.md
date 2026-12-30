@@ -149,12 +149,12 @@
 - **Next Step:** Phase 17 build verification.
 
 ### Phase 17 | Windows release and handoff
-- **Status:** `in_progress` (build script & docs ready; PyInstaller `.exe` build pending `.[release]` install)
-- **Affected Files:** `scripts/build.ps1`, `docs/release.md`, `docs/privacy.md`, `docs/tools.md`, `docs/providers.md`
-- **Verification Command:** `.\scripts\build.ps1`
-- **Result:** Script & docs generated; PyInstaller not installed in base `.venv` yet.
-- **Blocker:** Install `.[release]` (`pyinstaller`) and run `.\scripts\build.ps1` to verify `dist\SHRI\SHRI.exe`.
-- **Next Step:** Run `.\.venv\Scripts\python.exe -m pip install -e ".[release]"` and `.\scripts\build.ps1`.
+- **Status:** `done`
+- **Affected Files:** `scripts/build.ps1`, `requirements.lock`, `docs/release.md`, `docs/privacy.md`, `docs/tools.md`, `docs/providers.md`, `docs/decisions/`
+- **Verification Command:** `.\scripts\build.ps1; .\dist\SHRI\SHRI.exe --smoke; .\dist\SHRI\SHRI.exe --gui-smoke`
+- **Result:** Passed (`dist\SHRI\SHRI.exe` built and verified offline; created `settings.json` & `shri.db`, exited 0). Clean-account install & external TinyASR/openWakeWord/live-cloud tests remain explicitly unverified until authorized.
+- **Blocker:** None for local Windows distribution.
+- **Next Step:** Run interactive desktop acceptance walkthrough (`.\dist\SHRI\SHRI.exe`).
 
 ---
 

@@ -21,6 +21,13 @@ class OpenAiApiProvider:
     """OpenAI API-key adapter with separate billing (paid_api)."""
 
     SECRET_KEY = "openai_api_key"
+    AVAILABLE_MODELS = (
+        "gpt-6-luna",
+        "gpt-6.2-sol",
+        "gpt-6.3-astra",
+        "gpt-4o-mini",
+        "gpt-4o",
+    )
 
     def __init__(
         self,
@@ -32,6 +39,19 @@ class OpenAiApiProvider:
         self._vault = vault
         self._model_id = model_id
         self._paid_api_enabled = paid_api_enabled
+
+    @property
+    def model_id(self) -> str:
+        return self._model_id
+
+    def set_model(self, model_id: str) -> None:
+        """Select the model ID for OpenAI API requests."""
+        if model_id.strip():
+            self._model_id = model_id.strip()
+
+    def set_paid_api_enabled(self, enabled: bool) -> None:
+        """Enable or disable paid OpenAI API usage at runtime."""
+        self._paid_api_enabled = enabled
 
     @property
     def capabilities(self) -> ProviderCapability:
@@ -91,7 +111,7 @@ class OpenAiApiProvider:
                 model=self._model_id,
                 input=request.context_text,
             )
-            text = str(getattr(resp, "output_text", "") or "")
+            text = resp.output_text or ""
         except Exception as exc:
             msg = str(exc).lower()
             code = (

@@ -8,6 +8,7 @@ from pathlib import Path
 
 from shri.application.execute_tool import ToolExecutor
 from shri.application.handle_request import RequestHandler
+from shri.application.routing import IntelligenceRouter
 from shri.config.settings import Settings, SettingsStore, get_runtime_data_dir
 from shri.core.events import EventBus
 from shri.core.ports import Clock, SystemClock
@@ -16,12 +17,24 @@ from shri.memory.repositories.local_store import (
     SqliteNoteRepository,
     SqliteReminderRepository,
 )
+from shri.providers.chatgpt_plan import ChatGptPlanProvider
+from shri.providers.gemini import GeminiApiProvider
+from shri.providers.local import LocalCommandsProvider, OllamaLocalProvider
+from shri.providers.openai_api import OpenAiApiProvider
+from shri.providers.registry import ProviderRegistry
 from shri.security.approvals import ApprovalBroker
 from shri.security.credentials import CredentialVault
 from shri.services.lifecycle import AssistantController
+from shri.services.usage import UsageTracker
+from shri.tools.browser import build_open_page_tool, playwright_fetch_readonly
 from shri.tools.registry import ToolRegistry
 from shri.tools.system_status import SYSTEM_STATUS_TOOL
-from shri.tools.windows import build_launch_app_tool, default_win32_launcher
+from shri.tools.windows import (
+    WINDOW_CONTROL_TOOL,
+    build_launch_app_tool,
+    build_open_browser_url_tool,
+    default_win32_launcher,
+)
 
 
 @dataclass(slots=True)
@@ -41,6 +54,10 @@ class AppContext:
     reminders: SqliteReminderRepository
     controller: AssistantController
     request_handler: RequestHandler
+    provider_registry: ProviderRegistry
+    usage_tracker: UsageTracker
+    router: IntelligenceRouter
+    chatgpt_provider: ChatGptPlanProvider
 
     def shutdown(self) -> None:
         """Stop tasks, clear approvals, and release executors in reverse order."""
@@ -72,6 +89,12 @@ def create_app_context(
     tool_registry = ToolRegistry()
     tool_registry.register(SYSTEM_STATUS_TOOL)
     tool_registry.register(build_launch_app_tool(launcher=app_launcher))
+    tool_registry.register(build_open_browser_url_tool())
+    tool_registry.register(WINDOW_CONTROL_TOOL)
+    browser_profile = resolved_dir / "browser_profile"
+    tool_registry.register(
+        build_open_page_tool(fetcher=lambda url: playwright_fetch_readonly(url, browser_profile))
+    )
 
     tool_executor = ToolExecutor(registry=tool_registry, broker=broker)
     notes = SqliteNoteRepository(database=database, clock=active_clock)
@@ -83,6 +106,25 @@ def create_app_context(
         reminders=reminders,
         timezone_name=settings.timezone,
         clock=active_clock,
+    )
+
+    provider_registry = ProviderRegistry()
+    provider_registry.register(LocalCommandsProvider())
+    provider_registry.register(OllamaLocalProvider())
+    provider_registry.register(
+        GeminiApiProvider(vault=vault, paid_api_enabled=settings.paid_api_enabled)
+    )
+    provider_registry.register(
+        OpenAiApiProvider(vault=vault, paid_api_enabled=settings.paid_api_enabled)
+    )
+    chatgpt_provider = ChatGptPlanProvider(vault=vault, client_eligible=True)
+    provider_registry.register(chatgpt_provider)
+
+    usage_tracker = UsageTracker()
+    router = IntelligenceRouter(
+        local_handler=request_handler,
+        providers=provider_registry,
+        usage_tracker=usage_tracker,
     )
 
     return AppContext(
@@ -99,4 +141,8 @@ def create_app_context(
         reminders=reminders,
         controller=controller,
         request_handler=request_handler,
+        provider_registry=provider_registry,
+        usage_tracker=usage_tracker,
+        router=router,
+        chatgpt_provider=chatgpt_provider,
     )

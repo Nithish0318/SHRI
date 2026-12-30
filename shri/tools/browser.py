@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from urllib.parse import urlparse
 
 from pydantic import Field
@@ -12,6 +13,27 @@ from shri.security.policy import RiskLevel
 from shri.tools.registry import StrictToolArgs, ToolSpec
 
 _ALLOWED_SCHEMES = {"http", "https", "file"}
+
+
+def playwright_fetch_readonly(url: str, profile_dir: Path) -> tuple[str, str, str]:
+    """Open URL in an isolated Playwright profile and return (final_url, title, text)."""
+    from playwright.sync_api import sync_playwright
+
+    profile_dir.mkdir(parents=True, exist_ok=True)
+    with sync_playwright() as p:
+        context = p.chromium.launch_persistent_context(
+            user_data_dir=str(profile_dir),
+            headless=True,
+        )
+        try:
+            page = context.new_page()
+            page.goto(url, wait_until="domcontentloaded", timeout=10000)
+            final_url = page.url
+            title = page.title()
+            text = page.inner_text("body")[:2000]
+            return final_url, title, text
+        finally:
+            context.close()
 
 
 def validate_destination_url(url: str) -> str:

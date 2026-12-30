@@ -21,6 +21,7 @@ class GeminiApiProvider:
     """User-managed Gemini API key adapter (requires explicit paid_api_enabled)."""
 
     SECRET_KEY = "gemini_api_key"
+    AVAILABLE_MODELS = ("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash")
 
     def __init__(
         self,
@@ -32,6 +33,19 @@ class GeminiApiProvider:
         self._vault = vault
         self._model_id = model_id
         self._paid_api_enabled = paid_api_enabled
+
+    @property
+    def model_id(self) -> str:
+        return self._model_id
+
+    def set_model(self, model_id: str) -> None:
+        """Select the model ID for Gemini API requests."""
+        if model_id.strip():
+            self._model_id = model_id.strip()
+
+    def set_paid_api_enabled(self, enabled: bool) -> None:
+        """Enable or disable paid Gemini API usage at runtime."""
+        self._paid_api_enabled = enabled
 
     @property
     def capabilities(self) -> ProviderCapability:
@@ -82,7 +96,7 @@ class GeminiApiProvider:
             )
             return
 
-        from google import genai  # lazy import
+        import google.genai as genai  # lazy import
 
         api_key = self._vault.get_secret(self.SECRET_KEY)
         try:
@@ -91,7 +105,7 @@ class GeminiApiProvider:
                 model=self._model_id,
                 contents=request.context_text,
             )
-            text = str(getattr(response, "text", "") or "")
+            text = response.text or ""
         except Exception as exc:
             msg = str(exc).lower()
             code = (

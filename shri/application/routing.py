@@ -53,7 +53,10 @@ class IntelligenceRouter:
         approved_image: bytes | None = None,
     ) -> RoutedReply:
         # 1. Always try deterministic local commands first.
-        local_resp: CommandResponse = self._local.handle(request)
+        local_resp: CommandResponse = self._local.handle(
+            request,
+            allow_ambiguous_clarification=(selected_provider_id == "local_commands"),
+        )
         if local_resp.handled_locally:
             return RoutedReply(
                 request_id=request.request_id,

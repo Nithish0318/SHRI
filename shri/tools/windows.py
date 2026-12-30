@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import os
+import shutil
 import subprocess
+import webbrowser
 from collections.abc import Callable
+from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from shri.core.models import ActionStatus
 from shri.security.policy import RiskLevel
@@ -16,20 +21,85 @@ ALLOWED_APPS: dict[str, str] = {
     "calculator": "calc.exe",
     "notepad": "notepad.exe",
     "explorer": "explorer.exe",
+    "chrome": "chrome.exe",
+    "edge": "msedge.exe",
+    "vscode": "code.exe",
+    "settings": "ms-settings:",
 }
 
 
 class LaunchAppArgs(StrictToolArgs):
     """Arguments for launching an allowlisted Windows application."""
 
-    app_id: Literal["calculator", "notepad", "explorer"] = Field(
-        description="Allowlisted application identifier"
+    app_id: Literal["calculator", "notepad", "explorer", "chrome", "edge", "vscode", "settings"] = (
+        Field(description="Allowlisted application identifier")
     )
+
+
+class OpenBrowserUrlArgs(StrictToolArgs):
+    """Arguments for opening an HTTP/HTTPS URL in a browser."""
+
+    url: str = Field(min_length=8, max_length=2048)
+    browser: Literal["default", "chrome", "edge"] = "default"
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: str) -> str:
+        parsed = urlparse(value.strip())
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("URL must be a valid http:// or https:// address")
+        return value.strip()
+
+
+class WindowControlArgs(StrictToolArgs):
+    """Arguments for controlling an existing approved window."""
+
+    title_substring: str = Field(min_length=1, max_length=120)
+    action: Literal["focus", "minimize", "maximize", "close"]
+
+
+def _resolve_windows_executable(executable: str) -> str:
+    """Resolve an executable via PATH, Windows App Paths registry, or standard install dirs."""
+    if executable.endswith(":"):
+        return executable
+    found = shutil.which(executable)
+    if found:
+        return found
+
+    try:
+        import winreg
+
+        subkey = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{executable}"
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(hive, subkey) as key:
+                    val, _ = winreg.QueryValueEx(key, "")
+                    if isinstance(val, str) and val and Path(val).exists():
+                        return val
+            except OSError:
+                continue
+    except ImportError:
+        pass
+
+    known_subpaths: dict[str, tuple[str, ...]] = {
+        "chrome.exe": (r"Google\Chrome\Application\chrome.exe",),
+        "msedge.exe": (r"Microsoft\Edge\Application\msedge.exe",),
+    }
+    for rel in known_subpaths.get(executable.lower(), ()):
+        for env_var in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+            base = os.environ.get(env_var)
+            if base:
+                candidate = Path(base) / rel
+                if candidate.exists():
+                    return str(candidate)
+
+    return executable
 
 
 def default_win32_launcher(executable: str) -> tuple[bool, str]:
     """Launch an allowlisted Windows executable without shell interpolation."""
-    proc = subprocess.Popen([executable], shell=False)
+    resolved = _resolve_windows_executable(executable)
+    proc = subprocess.Popen([resolved], shell=False)
     return True, f"pid={proc.pid}"
 
 
@@ -64,3 +134,100 @@ def build_launch_app_tool(
         preview=_preview,
         execute=_execute,
     )
+
+
+def default_url_launcher(browser: str, url: str) -> tuple[bool, str]:
+    """Open a validated HTTP/HTTPS URL in the requested browser without shell interpolation."""
+    exe_map = {"chrome": "chrome.exe", "edge": "msedge.exe"}
+    if browser in exe_map:
+        resolved = _resolve_windows_executable(exe_map[browser])
+        if resolved != exe_map[browser] or shutil.which(resolved):
+            proc = subprocess.Popen([resolved, url], shell=False)
+            return True, f"pid={proc.pid}"
+    opened = webbrowser.open(url)
+    return opened, f"webbrowser={opened}"
+
+
+def build_open_browser_url_tool(
+    launcher: Callable[[str, str], tuple[bool, str]] = default_url_launcher,
+) -> ToolSpec:
+    """Create the open_browser_url ToolSpec with an injectable launcher for testing."""
+
+    def _preview(args: StrictToolArgs) -> str:
+        assert isinstance(args, OpenBrowserUrlArgs)
+        target = "default browser" if args.browser == "default" else args.browser.title()
+        return f"Open {args.url} in {target}"
+
+    def _execute(args: StrictToolArgs) -> tuple[ActionStatus, str, str]:
+        assert isinstance(args, OpenBrowserUrlArgs)
+        ok, evidence = launcher(args.browser, args.url)
+        if not ok:
+            return ActionStatus.FAILED, evidence, f"Could not open {args.url}."
+        return (
+            ActionStatus.VERIFIED,
+            evidence,
+            f"Opened {args.url} in {args.browser} ({evidence}).",
+        )
+
+    return ToolSpec(
+        name="open_browser_url",
+        description="Open an HTTP/HTTPS URL in Chrome, Edge, or the default browser.",
+        args_model=OpenBrowserUrlArgs,
+        risk=RiskLevel.APPROVAL_REQUIRED,
+        category="browser_launch",
+        timeout_seconds=10.0,
+        preview=_preview,
+        execute=_execute,
+    )
+
+
+def _win32_window_control(args: StrictToolArgs) -> tuple[ActionStatus, str, str]:
+    assert isinstance(args, WindowControlArgs)
+    try:
+        from pywinauto import Desktop
+
+        windows = Desktop(backend="uia").windows(
+            title_re=f".*{args.title_substring}.*", top_level_only=True
+        )
+        if not windows:
+            return (
+                ActionStatus.FAILED,
+                "window_not_found",
+                f"No window matching '{args.title_substring}'.",
+            )
+        win = windows[0]
+        if args.action == "focus":
+            win.set_focus()
+        elif args.action == "minimize":
+            win.minimize()
+        elif args.action == "maximize":
+            win.maximize()
+        elif args.action == "close":
+            win.close()
+        return (
+            ActionStatus.VERIFIED,
+            f"pywinauto:{args.action}",
+            f"Performed {args.action} on {win.window_text()}.",
+        )
+    except Exception as exc:
+        return (
+            ActionStatus.FAILED,
+            type(exc).__name__,
+            f"Window control failed ({type(exc).__name__}).",
+        )
+
+
+WINDOW_CONTROL_TOOL = ToolSpec(
+    name="window_control",
+    description="Focus, minimize, maximize, or close an existing window.",
+    args_model=WindowControlArgs,
+    risk=RiskLevel.APPROVAL_REQUIRED,
+    category="window_control",
+    timeout_seconds=10.0,
+    preview=lambda a: (
+        f"{a.action.title()} window matching '{a.title_substring}'"
+        if isinstance(a, WindowControlArgs)
+        else "Window control"
+    ),
+    execute=_win32_window_control,
+)

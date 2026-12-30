@@ -98,6 +98,7 @@ module = [
     "openai",
     "playwright.*",
     "apscheduler.*",
+    "win32com.*",
 ]
 ignore_missing_imports = true
 

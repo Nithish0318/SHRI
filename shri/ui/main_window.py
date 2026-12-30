@@ -1,9 +1,10 @@
-"""Main PySide6 window for SHRI (Phase 02 local slice)."""
+"""Main PySide6 window for SHRI."""
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut
@@ -33,9 +34,10 @@ from shri.ui.widgets.status_badge import StatusBadge
 
 
 class MainWindow(QMainWindow):
-    """Compact dark-cyan SHRI window forwarding typed intents to RequestHandler."""
+    """Compact dark-cyan SHRI window forwarding intents to local and routed intelligence."""
 
     state_updated = Signal(str)
+    reply_ready = Signal(str)
 
     def __init__(
         self,
@@ -44,16 +46,33 @@ class MainWindow(QMainWindow):
         request_handler: RequestHandler,
         on_quit_requested: Callable[[], None],
         tray_available: bool = True,
+        provider_capabilities: list[ProviderCapability] | None = None,
+        selected_provider: str = "local_commands",
+        provider_models: dict[str, list[str]] | None = None,
+        selected_models: dict[str, str] | None = None,
+        paid_api_enabled: bool = False,
+        on_route_request: Callable[[UserRequest, str], str] | None = None,
+        on_model_changed: Callable[[str, str], None] | None = None,
+        on_toggle_paid_api: Callable[[bool], None] | None = None,
+        on_save_api_key: Callable[[str, str], str] | None = None,
+        on_chatgpt_signin: Callable[[], str] | None = None,
+        on_chatgpt_disconnect: Callable[[], str] | None = None,
+        on_get_usage_summary: Callable[[], str] | None = None,
+        initial_oauth_status: str = "Not connected",
     ) -> None:
         super().__init__()
         self._controller = controller
         self._handler = request_handler
         self._on_quit_requested = on_quit_requested
         self._tray_available = tray_available
+        self._on_route_request = on_route_request
+        self._on_get_usage_summary = on_get_usage_summary
         self._force_quit = False
+        self._bg_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shri-ui-route")
+        self.reply_ready.connect(self._append_provider_reply)
 
         self.setWindowTitle("SHRI — Windows Desktop Assistant")
-        self.setMinimumSize(640, 440)
+        self.setMinimumSize(680, 480)
         self.setStyleSheet(DARK_CYAN_QSS)
 
         central = QWidget(self)
@@ -80,16 +99,22 @@ class MainWindow(QMainWindow):
 
         # Provider capability selector
         self._provider_selector = ProviderSelector()
+        caps = provider_capabilities or [
+            ProviderCapability(
+                provider_id="local_commands",
+                text=True,
+                offline=True,
+                billing_type="free_local",
+            )
+        ]
         self._provider_selector.set_providers(
-            [
-                ProviderCapability(
-                    provider_id="local_commands",
-                    text=True,
-                    offline=True,
-                    billing_type="free_local",
-                )
-            ]
+            caps,
+            selected_id=selected_provider,
+            models_by_provider=provider_models,
+            selected_models=selected_models,
         )
+        if on_model_changed is not None:
+            self._provider_selector.model_changed.connect(on_model_changed)
         root.addWidget(self._provider_selector)
 
         # Tabbed dashboard (Chat, Memory, Usage, Privacy)
@@ -102,19 +127,26 @@ class MainWindow(QMainWindow):
         self._transcript = QTextEdit()
         self._transcript.setReadOnly(True)
         self._transcript.setPlaceholderText(
-            "Type a command like 'open calculator', 'time', 'status', 'note ...', or 'help'."
+            "Type 'open calculator', 'time', 'status', 'note ...', or ask a question."
         )
         card_layout.addWidget(self._transcript)
         chat_layout.addWidget(card, stretch=1)
 
+        self._usage_view = UsageView()
         tabs.addTab(chat_tab, "Chat")
         tabs.addTab(MemoryView(on_refresh=lambda: []), "Memory")
-        tabs.addTab(UsageView(), "Usage")
+        tabs.addTab(self._usage_view, "Usage")
         tabs.addTab(
             PrivacySettingsView(
                 on_toggle_mic=self._on_toggle_mic,
                 on_pause_screen=self._on_pause_screen,
                 on_toggle_reduced_motion=lambda _enabled: None,
+                on_toggle_paid_api=on_toggle_paid_api,
+                on_save_api_key=on_save_api_key,
+                on_chatgpt_signin=on_chatgpt_signin,
+                on_chatgpt_disconnect=on_chatgpt_disconnect,
+                paid_api_enabled=paid_api_enabled,
+                initial_oauth_status=initial_oauth_status,
             ),
             "Privacy & Settings",
         )
@@ -141,7 +173,6 @@ class MainWindow(QMainWindow):
 
         self.setCentralWidget(central)
 
-        # Emergency stop shortcut
         self._stop_shortcut = QShortcut(QKeySequence("Ctrl+Alt+Shift+S"), self)
         self._stop_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
         self._stop_shortcut.activated.connect(self._trigger_stop_all)
@@ -158,6 +189,11 @@ class MainWindow(QMainWindow):
         dialog = PermissionDialog(ticket, self)
         return dialog.exec() == int(QMessageBox.DialogCode.Accepted) or dialog.result() == 1
 
+    def _append_provider_reply(self, text: str) -> None:
+        self._transcript.append(f"<b>Shri:</b> {text}")
+        if self._on_get_usage_summary is not None:
+            self._usage_view.set_summary(self._on_get_usage_summary())
+
     def _submit_command(self) -> None:
         text = self._input.text().strip()
         if not text:
@@ -171,8 +207,28 @@ class MainWindow(QMainWindow):
             text=text,
             cancellation=token,
         )
-        resp: CommandResponse = self._handler.handle(req, approval_callback=self._approve_ticket)
-        self._transcript.append(f"<b>Shri:</b> {resp.reply_text}")
+        provider_id = self._provider_selector.current_provider_id()
+        resp: CommandResponse = self._handler.handle(
+            req,
+            approval_callback=self._approve_ticket,
+            allow_ambiguous_clarification=(provider_id == "local_commands"),
+        )
+        if (
+            resp.handled_locally
+            or provider_id == "local_commands"
+            or self._on_route_request is None
+        ):
+            self._transcript.append(f"<b>Shri:</b> {resp.reply_text}")
+            return
+
+        route_fn = self._on_route_request
+        self._transcript.append(f"<i>[Routing to {provider_id}...]</i>")
+
+        def _worker() -> None:
+            reply = route_fn(req, provider_id)
+            self.reply_ready.emit(reply)
+
+        self._bg_executor.submit(_worker)
 
     def _trigger_stop_all(self) -> None:
         self._controller.stop_all("emergency_shortcut")
@@ -197,6 +253,7 @@ class MainWindow(QMainWindow):
 
     def mark_force_quit(self) -> None:
         self._force_quit = True
+        self._bg_executor.shutdown(wait=False, cancel_futures=True)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         if self._force_quit or not self._tray_available:
