@@ -9,6 +9,7 @@ from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
 
 from shri.application.execute_tool import ToolExecutor
+from shri.core.errors import ShriError
 from shri.core.models import RequestOrigin, UserRequest
 from shri.core.ports import Clock, NoteRepository, ReminderRepository, SystemClock
 from shri.security.permission_manager import ApprovalCallback
@@ -25,7 +26,9 @@ _SITE_SHORTCUTS: dict[str, str] = {
     "gmail": "https://mail.google.com",
     "chatgpt": "https://chatgpt.com",
 }
-_DOMAIN_RE = re.compile(r"\b([a-z0-9-]+\.(?:com|org|net|io|dev|in|ai))(?:/[^\s]*)?", re.IGNORECASE)
+_DOMAIN_RE = re.compile(
+    r"\b([a-z0-9-]+\.(?:[a-z0-9-]+\.)*[a-z]{2,63}\b)(?:/[^\s]*)?", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,6 +39,7 @@ class CommandResponse:
     reply_text: str
     handled_locally: bool
     needs_clarification: bool = False
+    deferred: bool = False
 
 
 class RequestHandler:
@@ -56,12 +60,36 @@ class RequestHandler:
         self._timezone_name = timezone_name
         self._clock = clock or SystemClock()
 
+    def invoke(
+        self,
+        request: UserRequest,
+        name: str,
+        args: dict[str, object],
+        approval: ApprovalCallback | None = None,
+    ) -> CommandResponse:
+        try:
+            result = self._tool_executor.execute_request(
+                request_id=request.request_id,
+                source=request.origin.value,
+                tool_name=name,
+                raw_args=args,
+                cancellation=request.cancellation,
+                approval_callback=approval,
+                explicit_user_request=request.origin in (RequestOrigin.TYPED, RequestOrigin.SPOKEN),
+            )
+        except ShriError:
+            return CommandResponse(
+                request.request_id, "Invalid action arguments. Please clarify.", True
+            )
+        return CommandResponse(request.request_id, result.summary, True)
+
     def handle(
         self,
         request: UserRequest,
         *,
         approval_callback: ApprovalCallback | None = None,
         allow_ambiguous_clarification: bool = True,
+        defer_playback: bool = False,
     ) -> CommandResponse:
         if request.cancellation.is_cancelled:
             return CommandResponse(
@@ -126,6 +154,32 @@ class RequestHandler:
                 request_id=request.request_id,
                 reply_text=res.summary,
                 handled_locally=True,
+            )
+
+        command = re.sub(
+            r"^(?:(?:could|can|would) you |please |தயவுசெய்து )+", "", raw.strip(" .?!"), flags=re.I
+        )
+        command = re.sub(
+            r"^(?:youtube|யூடியூப்|யூடியூபில்)(?:ல்|இல்|ல| la)?\s+", "", command, flags=re.I
+        )
+        command = re.sub(r"\s+(?:on |in )?(?:youtube|யூடியூப்)(?:ல்|இல்|ல)?$", "", command, flags=re.I)
+        command = re.sub(r"\s+(?:pannu(?:nga)?|செய்|பண்ணு)$", "", command, flags=re.I)
+        if command.lower() in {"pause", "resume", "play", "நிறுத்து", "தொடரு"}:
+            action = "pause" if command.lower() in {"pause", "நிறுத்து"} else "play"
+            return self.invoke(request, "media_control", {"action": action}, approval_callback)
+        match = re.fullmatch(r"play (.+)|(.+?) (?:play|போடு|இயக்கு|ப்ளே)", command, re.I)
+        if match and command.lower() != "play music":
+            if defer_playback:
+                return CommandResponse(request.request_id, "", False, deferred=True)
+            query = (match[1] or match[2]).strip()
+            return self.invoke(request, "youtube_play", {"query": query}, approval_callback)
+        level = re.fullmatch(r"(?:volume|ஒலி|ஒலியளவு) (\d{1,3})%?(?: (?:set|வை))?", command, re.I)
+        if level:
+            return self.invoke(
+                request,
+                "volume_control",
+                {"action": "set", "level": int(level[1])},
+                approval_callback,
             )
 
         # Volume control (Level 1)
@@ -344,6 +398,7 @@ class RequestHandler:
 
         has_open_intent = (
             lower.startswith(("open ", "go to ", "visit ", "launch "))
+            or lower.endswith((" திற", " திறக்கவும்", " open"))
             or " open " in lower
             or "open pannu" in lower
             or " in chrome" in lower
@@ -395,7 +450,9 @@ class RequestHandler:
         return None
 
     def _match_search_files(self, raw: str, lower: str) -> str | None:
-        m = re.match(r"^(?:search\s+files?(?:\s+for)?|find\s+files?(?:\s+named)?)\s+(.+)$", raw, re.I)
+        m = re.match(
+            r"^(?:search\s+files?(?:\s+for)?|find\s+files?(?:\s+named)?)\s+(.+)$", raw, re.I
+        )
         if m:
             return m.group(1).strip()
         return None
@@ -413,6 +470,12 @@ class RequestHandler:
         return None
 
     def _match_launch_app(self, lower: str) -> str | None:
+        if not re.fullmatch(
+            r"(?:(?:please )?(?:open|launch|start) )?(?:calculator|calc|notepad|explorer"
+            r"|chrome|edge|vs ?code|settings)(?: open(?: pannu)?| திற)?",
+            lower,
+        ):
+            return "AMBIGUOUS" if lower.startswith("open ") else None
         if "calculator" in lower or re.search(r"\bcalc\b", lower):
             return "calculator"
         if "notepad" in lower:

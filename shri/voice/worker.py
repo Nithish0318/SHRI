@@ -81,7 +81,7 @@ class VoiceService:
                 display_name="Windows SAPI (Local)",
                 supports_pitch=True,
                 available=True,
-                description="Built-in local Windows Speech API with female voice metadata selection.",
+                description="Windows Speech API with female voice selection.",
                 factory=lambda **kw: WindowsSapiTts(**kw),
             )
         )
@@ -269,7 +269,11 @@ class VoiceService:
         self._wake_gate.microphone_muted = False
         self._last_activity_mono = time.monotonic()
 
-        if settings.gemini_live_enabled and settings.provider == "gemini" and settings.paid_api_enabled:
+        if (
+            settings.gemini_live_enabled
+            and settings.provider == "gemini"
+            and settings.paid_api_enabled
+        ):
             self._gemini_live.connect(time.monotonic(), disclosed_to_user=True)
 
         if not via_wake_only:
@@ -328,16 +332,18 @@ class VoiceService:
         self._stop_event.set()
         self.stop_listening()
         self._speech_output.interrupt()
-        close_fn = getattr(self._recognizer, "close", None)
-        if callable(close_fn):
-            close_fn()
         with self._lock:
             t = self._worker_thread
             self._worker_thread = None
         if t is not None and t.is_alive():
-            t.join(timeout=1.5)
+            t.join(timeout=2.5)
+        close_fn = getattr(self._recognizer, "close", None)
+        if callable(close_fn) and not (t and t.is_alive()):
+            close_fn()
 
     def _dispatch_reply(self, user_text: str, reply_text: str, provider_id: str) -> None:
+        if self._stop_event.is_set():
+            return
         settings = self._get_settings()
         if self._on_transcript_event is not None:
             self._on_transcript_event(user_text, reply_text, provider_id)
@@ -373,7 +379,9 @@ class VoiceService:
                     api_key=api_key,
                     monotonic_time=time.monotonic(),
                 )
-                self._dispatch_reply("[Voice -> Gemini Live]", reply or "(No response)", "gemini_live")
+                self._dispatch_reply(
+                    "[Voice -> Gemini Live]", reply or "(No response)", "gemini_live"
+                )
             except Exception as exc:
                 self._controller.set_state(AssistantState.ERROR)
                 if self._on_error is not None:

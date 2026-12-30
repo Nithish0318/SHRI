@@ -304,7 +304,7 @@ def build_volume_control_tool(
         args_model=VolumeControlArgs,
         risk=RiskLevel.LOW_RISK,
         category="media_audio",
-        timeout_seconds=5.0,
+        timeout_seconds=7.0,
         preview=_preview,
         execute=_execute,
     )
@@ -349,7 +349,7 @@ def build_media_control_tool(
         args_model=MediaControlArgs,
         risk=RiskLevel.LOW_RISK,
         category="media_audio",
-        timeout_seconds=5.0,
+        timeout_seconds=7.0,
         preview=_preview,
         execute=_execute,
     )

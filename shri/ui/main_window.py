@@ -219,10 +219,11 @@ class MainWindow(QMainWindow):
             req,
             approval_callback=self._approve_ticket,
             allow_ambiguous_clarification=(provider_id == "local_commands"),
+            defer_playback=self._on_route_request is not None,
         )
         if (
             resp.handled_locally
-            or provider_id == "local_commands"
+            or (provider_id == "local_commands" and not resp.deferred)
             or self._on_route_request is None
         ):
             self._transcript.append(f"<b>Shri:</b> {resp.reply_text}")

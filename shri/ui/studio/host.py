@@ -363,7 +363,7 @@ class StudioWindow(QMainWindow):
         self._bus_event_received.emit(reason)
 
     def _on_worker_approval_requested(
-        self, ticket: ApprovalTicket, done_event: object, result_box: list[bool]
+        self, ticket: ApprovalTicket, done_event: object, result_box: list[PermissionDecision]
     ) -> None:
         import threading
 
@@ -371,19 +371,23 @@ class StudioWindow(QMainWindow):
         try:
             result_box.append(self._approve_ticket(ticket))
         except Exception:
-            result_box.append(False)
+            result_box.append(PermissionDecision.DENY)
         finally:
             done_event.set()
 
-    def approve_ticket_from_worker(self, ticket: ApprovalTicket) -> bool:
+    def approve_ticket_from_worker(self, ticket: ApprovalTicket) -> PermissionDecision:
         """Thread-safe approval prompt for background voice commands."""
         import threading
 
         done_event = threading.Event()
-        result_box: list[bool] = []
+        result_box: list[PermissionDecision] = []
         self._approval_requested.emit(ticket, done_event, result_box)
-        done_event.wait(timeout=120.0)
-        return bool(result_box[0]) if result_box else False
+        for _ in range(1200):
+            if self._force_quit:
+                break
+            if done_event.wait(timeout=0.1):
+                return result_box[0] if result_box else PermissionDecision.DENY
+        return PermissionDecision.DENY
 
     def _handle_window_action(self, action: str) -> None:
         if action == "minimize":
@@ -492,9 +496,10 @@ class StudioWindow(QMainWindow):
             event.ignore()
             self.hide()
             return
+        self._force_quit = True
         self._audio_timer.stop()
         for unsub in self._unsubscribers:
             unsub()
-        self._bg_executor.shutdown(wait=False)
+        self._bg_executor.shutdown(wait=False, cancel_futures=True)
         self._on_quit_requested()
         event.accept()

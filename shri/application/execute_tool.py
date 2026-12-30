@@ -9,7 +9,8 @@ from concurrent.futures import TimeoutError as FuturesTimeoutError
 from shri.core.cancellation import CancellationToken
 from shri.core.models import ActionResult, ActionStatus
 from shri.security.approvals import ApprovalBroker
-from shri.security.permission_manager import ApprovalCallback, PermissionManager
+from shri.security.permission_manager import ApprovalCallback as ApprovalCallback
+from shri.security.permission_manager import PermissionManager
 from shri.security.policy import RiskLevel
 from shri.tools.registry import StrictToolArgs, ToolRegistry, ToolSpec
 
@@ -25,7 +26,9 @@ class ToolExecutor:
         broker: ApprovalBroker,
         target_resolver: TargetResolver | None = None,
         permission_manager: PermissionManager | None = None,
+        cleanup: Callable[[], None] | None = None,
     ) -> None:
+        self._cleanup = cleanup
         self._registry = registry
         self._broker = broker
         self._target_resolver = target_resolver or (lambda: "local_desktop")
@@ -92,9 +95,7 @@ class ToolExecutor:
             fallback_risk=spec.risk,
         )
         if not auth.allowed:
-            status = (
-                ActionStatus.CANCELLED if cancellation.is_cancelled else ActionStatus.DENIED
-            )
+            status = ActionStatus.CANCELLED if cancellation.is_cancelled else ActionStatus.DENIED
             summary = (
                 f"Action '{tool_name}' is disabled by security policy."
                 if auth.reason == "blocked_policy"
@@ -143,7 +144,9 @@ class ToolExecutor:
             status, evidence, summary = future.result(timeout=spec.timeout_seconds)
         except FuturesTimeoutError:
             unknown_status = (
-                ActionStatus.FAILED if effective_risk == RiskLevel.LOW_RISK else ActionStatus.UNKNOWN
+                ActionStatus.FAILED
+                if effective_risk == RiskLevel.LOW_RISK
+                else ActionStatus.UNKNOWN
             )
             result = ActionResult(
                 request_id=request_id,
@@ -181,4 +184,7 @@ class ToolExecutor:
 
     def shutdown(self) -> None:
         """Stop the serialized foreground executor."""
-        self._executor.shutdown(wait=True, cancel_futures=True)
+        if self._cleanup:
+            self._executor.submit(self._cleanup)
+            self._cleanup = None
+        self._executor.shutdown(wait=True)

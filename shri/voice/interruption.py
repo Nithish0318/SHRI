@@ -59,8 +59,12 @@ class VoicePipeline:
             locale=event.language,
             cancellation=token,
         )
-        local_resp = self._handler.handle(req, approval_callback=self._approval_callback)
-        if local_resp.handled_locally or self._on_route_spoken is None:
+        local_resp = self._handler.handle(
+            req,
+            approval_callback=self._approval_callback,
+        )
+        ambiguous_open = local_resp.needs_clarification and cleaned.lower().startswith("open ")
+        if self._on_route_spoken is None or (local_resp.handled_locally and not ambiguous_open):
             return local_resp
         reply_text = self._on_route_spoken(req)
         return CommandResponse(

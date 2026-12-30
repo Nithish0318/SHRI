@@ -268,7 +268,7 @@ def create_default_policy_registry() -> PermissionPolicyRegistry:
         ToolPolicyEntry(
             tool_id="launch_app",
             display_name="Open Trusted Applications",
-            description="Launch allowlisted installed applications (Chrome, Calculator, Notepad, etc.).",
+            description="Launch allowlisted applications like Chrome, Calculator or Notepad.",
             category=PermissionCategory.APPS_AND_WEB,
             default_risk=RiskLevel.LOW_RISK,
             evaluator=_evaluate_launch_app,
@@ -282,6 +282,15 @@ def create_default_policy_registry() -> PermissionPolicyRegistry:
             category=PermissionCategory.APPS_AND_WEB,
             default_risk=RiskLevel.LOW_RISK,
             evaluator=_evaluate_open_browser_url,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="youtube_play",
+            display_name="Play YouTube video",
+            description="Search YouTube and play a matching video.",
+            category=PermissionCategory.MEDIA_AND_AUDIO,
+            default_risk=RiskLevel.LOW_RISK,
         )
     )
     reg.register(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import html
@@ -10,6 +11,7 @@ import importlib.util
 import json
 import secrets
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -26,6 +28,7 @@ from shri.core.models import (
     ProviderFailedEvent,
     ProviderRequest,
     TextDeltaEvent,
+    ToolProposalEvent,
 )
 from shri.security.credentials import CredentialVault, CredentialVaultError
 
@@ -65,29 +68,17 @@ class ChatGptPlanProvider:
     SECRET_KEY = "chatgpt_plan_token"
     HOST_ID_KEY = "chatgpt_plan_host_id"
     CLIENT_ID_KEY = "chatgpt_plan_client_id"
-    _FALLBACK_MODELS = (
-        "gpt-6-luna",
-        "gpt-6.2-sol",
-        "gpt-6.1-sol",
-        "gpt-6.3-astra",
-        "gpt-6.1-terra",
-    )
-    AVAILABLE_MODELS = (
-        "gpt-6-luna",
-        "gpt-6.2-sol",
-        "gpt-6.1-sol",
-        "gpt-6.3-astra",
-        "gpt-6.1-terra",
-    )
 
     def __init__(
         self,
         vault: CredentialVault,
         *,
-        model_id: str = "gpt-6-luna",
+        model_id: str = "gpt-6.2-sol",
         client_eligible: bool = True,
     ) -> None:
         self._vault = vault
+        self._refresh_lock = threading.Lock()
+        self._tasks: dict[str, asyncio.Task[object]] = {}
         self._model_id = model_id
         self._client_eligible = client_eligible
 
@@ -101,27 +92,22 @@ class ChatGptPlanProvider:
             self._model_id = model_id.strip()
 
     def discover_models(self) -> list[str]:
-        """Query OpenAI for models accessible to the signed-in token, with fallback."""
+        """List visible model slugs in account catalog order."""
         token = self._load_access_token()
-        if not token or importlib.util.find_spec("openai") is None:
-            return list(self.AVAILABLE_MODELS)
+        if not token:
+            return []
         try:
-            from openai import OpenAI  # lazy import
+            from openai import OpenAI
 
-            client = OpenAI(api_key=token)
-            resp = client.models.list()
-            ids = [
-                str(m.id)
-                for m in getattr(resp, "data", [])
-                if getattr(m, "id", None)
-            ]
-            if ids:
-                gpt_ids = sorted((m for m in ids if m.startswith("gpt-")), reverse=True)
-                other_ids = sorted(m for m in ids if not m.startswith("gpt-"))
-                return gpt_ids + other_ids
+            with OpenAI(api_key=token, base_url=SIWC_RESOURCE, timeout=5, max_retries=0) as client:
+                catalog = json.loads(client.models.with_raw_response.list().text)
+                return [
+                    m["slug"]
+                    for m in catalog["models"]
+                    if m.get("visibility") == "list" and m.get("slug")
+                ]
         except Exception:
-            pass
-        return list(self.AVAILABLE_MODELS)
+            return []
 
     @property
     def capabilities(self) -> ProviderCapability:
@@ -129,7 +115,7 @@ class ChatGptPlanProvider:
             provider_id="chatgpt_plan",
             text=True,
             image=False,
-            tools=False,
+            tools=True,
             native_audio=False,
             offline=False,
             billing_type="subscription",
@@ -166,9 +152,7 @@ class ChatGptPlanProvider:
         }
         return f"{AUTH_ENDPOINT}?{urllib.parse.urlencode(params)}"
 
-    def _post_token_request(
-        self, params: dict[str, str]
-    ) -> tuple[dict[str, object] | None, str]:
+    def _post_token_request(self, params: dict[str, str]) -> tuple[dict[str, object] | None, str]:
         """POST form-encoded parameters to the OAuth token endpoint."""
         body = urllib.parse.urlencode(params).encode("utf-8")
         req = urllib.request.Request(
@@ -184,16 +168,13 @@ class ChatGptPlanProvider:
         except urllib.error.HTTPError as exc:
             detail = f"oauth_http_{exc.code}"
             try:
-                err_body = json.loads(exc.read().decode("utf-8"))
-                if isinstance(err_body, dict):
-                    err_code = err_body.get("error") or err_body.get("code")
-                    err_desc = err_body.get("error_description") or err_body.get("message")
-                    if err_code:
-                        detail = f"{detail}:{err_code}"
-                    if isinstance(err_desc, str) and err_desc:
-                        detail = f"{detail} ({err_desc})"
-            except Exception:
-                pass
+                error = json.loads(exc.read())
+            except (ValueError, OSError):
+                return None, detail
+            if isinstance(error, dict) and error.get("error") == "invalid_grant":
+                detail += ":invalid_grant"
+                if error.get("error_description") == "code expired":
+                    detail += " (code expired)"
             return None, detail
         except Exception as exc:
             return None, f"oauth_error:{type(exc).__name__}"
@@ -267,7 +248,7 @@ class ChatGptPlanProvider:
                         result_box["client_id"] = qs["client_id"][0]
                     body_html = (
                         "<html><body><h3>SHRI: Sign in received. "
-                        "Check SHRI for connection status; you may close this tab.</h3></body></html>"
+                        "Check SHRI for connection status.</h3></body></html>"
                     )
                 else:
                     body_html = (
@@ -298,7 +279,7 @@ class ChatGptPlanProvider:
             server.server_close()
 
         if "error" in result_box:
-            return False, f"oauth_denied:{result_box['error']}"
+            return False, "oauth_denied"
         if result_box.get("state") != pkce.state:
             return False, "invalid_oauth_state"
         code = result_box.get("code")
@@ -327,8 +308,20 @@ class ChatGptPlanProvider:
         return None, None
 
     def _load_access_token(self) -> str | None:
-        access, _ = self._load_token_bundle()
-        return access
+        # Decode only an expiry hint. The server validates the token and permissions.
+        with self._refresh_lock:
+            access, refresh = self._load_token_bundle()
+            if access and refresh and access.count(".") == 2:
+                try:
+                    payload = json.loads(base64.urlsafe_b64decode(access.split(".")[1] + "==="))
+                    expires = float(payload["exp"])
+                except (ValueError, KeyError, TypeError):
+                    return access
+                if expires <= time.time() + 60:
+                    if not self._refresh_access_token():
+                        return None
+                    access, _ = self._load_token_bundle()
+            return access
 
     def _refresh_access_token(self) -> bool:
         """Attempt to refresh the OAuth access token using the stored refresh token."""
@@ -370,106 +363,130 @@ class ChatGptPlanProvider:
         """Remove stored subscription tokens from Credential Manager."""
         self._vault.delete_secret(self.SECRET_KEY)
 
-    @staticmethod
-    def _format_api_failure(exc: Exception) -> tuple[ErrorCode, str]:
-        """Classify an OpenAI SDK exception and return a sanitized user-facing error message."""
-        raw_msg = str(exc)
-        lower = raw_msg.lower()
-        code = (
-            ErrorCode.QUOTA_EXCEEDED
-            if "quota" in lower or "429" in lower
-            else ErrorCode.PROVIDER_UNAVAILABLE
-        )
-        status = getattr(exc, "status_code", None)
-        status_part = f" HTTP {status}" if isinstance(status, int) else ""
-        body = getattr(exc, "body", None)
-        body_text = ""
-        if isinstance(body, dict):
-            body_text = json.dumps(body, ensure_ascii=False)
-        elif isinstance(body, str):
-            body_text = body
-        detail = " ".join(raw_msg.split())
-        if body_text and body_text not in detail:
-            detail = f"{detail} | {body_text}" if detail else body_text
-        detail = detail[:280]
-        suffix = (
-            f": {type(exc).__name__}{status_part} - {detail}"
-            if detail
-            else f": {type(exc).__name__}{status_part}"
-        )
-        return code, f"ChatGPT plan error ({code}){suffix}"
-
-    def _create_response(self, token: str | None, prompt: str) -> str:
-        """Call OpenAI Responses API, falling back across ChatGPT-account models if needed."""
-        from openai import OpenAI  # lazy import
-
-        client = OpenAI(api_key=token)
-        candidates = [self._model_id] + [m for m in self._FALLBACK_MODELS if m != self._model_id]
-        last_exc: Exception | None = None
-        for idx, model_id in enumerate(candidates):
-            try:
-                resp = client.responses.create(model=model_id, input=prompt)
-                self._model_id = model_id
-                return resp.output_text or ""
-            except Exception as exc:
-                last_exc = exc
-                msg = str(exc).lower()
-                is_unsupported_model = "not supported when using codex with a chatgpt account" in msg
-                if not is_unsupported_model or idx == len(candidates) - 1:
-                    raise
-        assert last_exc is not None
-        raise last_exc
-
     async def stream_reply(self, request: ProviderRequest) -> AsyncIterator[ProviderEvent]:
-        if request.cancellation.is_cancelled:
-            yield ProviderFailedEvent(
-                request_id=request.request_id,
-                code=ErrorCode.CANCELLED,
-                message="Request cancelled.",
-            )
-            return
         ok, reason = await self.health()
-        if not ok:
+        if not ok or request.cancellation.is_cancelled:
             yield ProviderFailedEvent(
                 request_id=request.request_id,
-                code=ErrorCode.PERMISSION_DENIED,
-                message=f"ChatGPT plan unavailable ({reason}).",
+                code=ErrorCode.CANCELLED if ok else ErrorCode.PERMISSION_DENIED,
+                message="Cancelled" if ok else reason,
             )
             return
+        from openai import AsyncOpenAI
 
-        token = self._load_access_token()
+        from shri.providers.plan_tools import functions
+
+        code = ErrorCode.PROVIDER_UNAVAILABLE
+        message = "ChatGPT stream interrupted."
+        task = asyncio.current_task()
+        if task:
+            self._tasks[request.request_id] = task
+            request.cancellation.on_cancel(lambda: self._cancel_request(request.request_id))
         try:
-            text = self._create_response(token, request.context_text)
-        except Exception as exc:
-            msg = str(exc).lower()
-            is_auth_error = any(
-                marker in msg for marker in ("401", "unauthorized", "invalid_api_key", "expired")
-            )
-            if is_auth_error and self._refresh_access_token():
+            for attempt in range(2):
+                token = self._load_access_token()
+                if not token:
+                    message = "Sign in to ChatGPT again."
+                    break
                 try:
-                    text = self._create_response(self._load_access_token(), request.context_text)
-                except Exception as retry_exc:
-                    code, err_msg = self._format_api_failure(retry_exc)
-                    yield ProviderFailedEvent(
-                        request_id=request.request_id,
-                        code=code,
-                        message=err_msg,
+                    async with AsyncOpenAI(
+                        api_key=token, base_url=SIWC_RESOURCE, timeout=35, max_retries=0
+                    ) as client:
+                        stream = await client.responses.create(
+                            model=self._model_id,
+                            input=[{"role": "user", "content": request.context_text}],
+                            instructions=(
+                                "Answer in the user's language including Tamil or Tanglish. "
+                                "Call one function only for an explicit command. "
+                                "Never claim actions succeeded yourself."
+                            ),
+                            store=False,
+                            stream=True,
+                            tools=functions(request.allowed_tool_names),
+                        )
+                        async with stream:
+                            async for event in stream:
+                                if request.cancellation.is_cancelled:
+                                    code, message = ErrorCode.CANCELLED, "Cancelled"
+                                    break
+                                if event.type == "response.output_text.delta":
+                                    yield TextDeltaEvent(
+                                        request_id=request.request_id, delta=event.delta
+                                    )
+                                elif event.type == "response.completed":
+                                    calls = [
+                                        item
+                                        for item in event.response.output
+                                        if item.type == "function_call"
+                                    ]
+                                    if calls:
+                                        if (
+                                            len(calls) != 1
+                                            or calls[0].name not in request.allowed_tool_names
+                                        ):
+                                            break
+                                        args = json.loads(calls[0].arguments)
+                                        if not isinstance(args, dict):
+                                            break
+                                        yield ToolProposalEvent(
+                                            request_id=request.request_id,
+                                            tool_name=calls[0].name,
+                                            arguments=args,
+                                        )
+                                    elif not event.response.output_text:
+                                        break
+                                    yield ProviderCompletedEvent(
+                                        request_id=request.request_id,
+                                        full_text=event.response.output_text or "",
+                                    )
+                                    return
+                                elif event.type in (
+                                    "response.failed",
+                                    "response.incomplete",
+                                    "error",
+                                ):
+                                    message = "ChatGPT response failed or incomplete."
+                                    if "subscription_sharing_usage" in str(event):
+                                        code, message = (
+                                            ErrorCode.QUOTA_EXCEEDED,
+                                            "Check ChatGPT plan usage limits.",
+                                        )
+                                    break
+                    break
+                except Exception as exc:
+                    status = getattr(exc, "status_code", None)
+                    if status == 401 and not attempt:
+                        with self._refresh_lock:
+                            if (
+                                self._load_token_bundle()[0] != token
+                                or self._refresh_access_token()
+                            ):
+                                continue
+                    if status == 429:
+                        code = ErrorCode.QUOTA_EXCEEDED
+                    message = (
+                        f"ChatGPT plan HTTP {status}"
+                        if isinstance(status, int)
+                        else "ChatGPT plan request failed."
                     )
-                    return
-            else:
-                code, err_msg = self._format_api_failure(exc)
-                yield ProviderFailedEvent(
-                    request_id=request.request_id,
-                    code=code,
-                    message=err_msg,
-                )
-                return
+                    break
+        except asyncio.CancelledError:
+            code, message = ErrorCode.CANCELLED, "Cancelled"
+        finally:
+            self._tasks.pop(request.request_id, None)
+        yield ProviderFailedEvent(request_id=request.request_id, code=code, message=message)
 
-        yield TextDeltaEvent(request_id=request.request_id, delta=text)
-        yield ProviderCompletedEvent(request_id=request.request_id, full_text=text)
+    def stop(self) -> None:
+        for key in list(self._tasks):
+            self._cancel_request(key)
+
+    def _cancel_request(self, request_id: str) -> None:
+        task = self._tasks.get(request_id)
+        if task and not task.done() and not task.get_loop().is_closed():
+            task.get_loop().call_soon_threadsafe(task.cancel)
 
     async def cancel(self, request_id: str) -> None:
-        return None
+        self._cancel_request(request_id)
 
     async def close(self) -> None:
-        return None
+        self.stop()

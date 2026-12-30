@@ -28,7 +28,6 @@ from shri.security.permission_manager import PermissionManager, PermissionStore
 from shri.security.policy import create_default_policy_registry
 from shri.services.lifecycle import AssistantController
 from shri.services.usage import UsageTracker
-from shri.voice.worker import VoiceService
 from shri.tools.browser import build_open_page_tool, playwright_fetch_readonly
 from shri.tools.clipboard import build_read_clipboard_tool, default_win32_clipboard_reader
 from shri.tools.files import build_copy_file_tool, build_search_files_tool
@@ -42,6 +41,8 @@ from shri.tools.windows import (
     build_volume_control_tool,
     default_win32_launcher,
 )
+from shri.tools.youtube import YouTube
+from shri.voice.worker import VoiceService
 
 
 @dataclass(slots=True)
@@ -70,9 +71,12 @@ class AppContext:
 
     def shutdown(self) -> None:
         """Stop tasks, clear approvals, and release executors in reverse order."""
-        self.voice_service.shutdown()
         self.controller.stop_all("shutdown")
-        self.tool_executor.shutdown()
+        self.chatgpt_provider.stop()
+        try:
+            self.voice_service.shutdown()
+        finally:
+            self.tool_executor.shutdown()
 
 
 def create_app_context(
@@ -108,8 +112,10 @@ def create_app_context(
     tool_registry.register(build_launch_app_tool(launcher=app_launcher))
     tool_registry.register(build_open_browser_url_tool())
     tool_registry.register(WINDOW_CONTROL_TOOL)
-    tool_registry.register(build_volume_control_tool())
-    tool_registry.register(build_media_control_tool())
+    youtube = YouTube()
+    tool_registry.register(youtube.spec())
+    tool_registry.register(build_volume_control_tool(youtube.volume))
+    tool_registry.register(build_media_control_tool(youtube.media))
     tool_registry.register(build_read_clipboard_tool(reader=default_win32_clipboard_reader))
     tool_registry.register(
         build_search_files_tool(lambda: [Path(p) for p in settings_store.load().approved_folders])
@@ -123,6 +129,7 @@ def create_app_context(
     )
 
     tool_executor = ToolExecutor(
+        cleanup=youtube.close,
         registry=tool_registry,
         broker=broker,
         permission_manager=permission_manager,
@@ -163,6 +170,7 @@ def create_app_context(
 
     def _route_spoken(req: object) -> str:
         import asyncio
+
         from shri.core.models import UserRequest
 
         assert isinstance(req, UserRequest)

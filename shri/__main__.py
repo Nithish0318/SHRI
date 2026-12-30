@@ -48,6 +48,7 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
             ctx.router.route(
                 req,
                 selected_provider_id=provider_id,
+                approval_callback=getattr(window, "approve_ticket_from_worker", None),
                 paid_api_enabled=ctx.settings.paid_api_enabled,
             )
         )
@@ -88,7 +89,13 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
         st = ctx.usage_tracker.status()
         return f"Estimated spend: {st.display_total} / ${st.limit_usd:.2f}"
 
+    quitting = False
+
     def do_quit() -> None:
+        nonlocal quitting
+        if quitting:
+            return
+        quitting = True
         if floating_widget is not None:
             floating_widget.close()
         if tray is not None:
@@ -98,8 +105,10 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
             if callable(mark_quit):
                 mark_quit()
             window.close()
-        ctx.shutdown()
-        app.quit()
+        try:
+            ctx.shutdown()
+        finally:
+            app.quit()
 
     def set_provider_model(provider_id: str, model_id: str) -> None:
         prov = ctx.provider_registry.get(provider_id)
@@ -312,7 +321,21 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
     if smoke_close:
         QTimer.singleShot(50, do_quit)
 
-    return app.exec()
+    import signal
+    import threading
+
+    interrupted = threading.Event()
+    timer = QTimer(app)
+    timer.timeout.connect(lambda: do_quit() if interrupted.is_set() else None)
+    timer.start(100)
+    previous = signal.signal(signal.SIGINT, lambda *_: interrupted.set())
+    app.aboutToQuit.connect(do_quit)
+    try:
+        return app.exec()
+    finally:
+        timer.stop()
+        signal.signal(signal.SIGINT, previous)
+        do_quit()
 
 
 def main(argv: list[str] | None = None) -> int:

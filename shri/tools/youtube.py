@@ -1,0 +1,179 @@
+"""A dedicated Playwright session owned by the foreground executor."""
+
+import re
+from typing import Any
+from urllib.parse import quote_plus
+
+from pydantic import Field
+
+from shri.core.models import ActionStatus
+from shri.security.policy import RiskLevel
+from shri.tools.registry import StrictToolArgs, ToolSpec
+from shri.tools.windows import default_win32_media_control, default_win32_volume_control
+
+
+class VideoArgs(StrictToolArgs):
+    """Search and play one YouTube video by artist, title or keywords."""
+
+    query: str = Field(min_length=1, max_length=400)
+
+
+def select_video(query: str, results: list[dict[str, str]]) -> tuple[str, str]:
+    terms = set(re.findall(r"\w+", query.casefold())) - {
+        "a",
+        "the",
+        "from",
+        "song",
+        "video",
+        "on",
+        "youtube",
+        "by",
+        "of",
+        "in",
+    }
+    matches = []
+    for item in results:
+        match = re.match(r"^/watch\?v=([\w-]{11})(?:&|$)", item["href"], re.ASCII)
+        title = item["title"]
+        score = sum(word in title.casefold() for word in terms)
+        if match and score and score * 2 >= len(terms):
+            matches.append((score, match[1], title))
+    if not matches:
+        raise ValueError("No matching video")
+    _, video, title = max(matches, key=lambda row: row[0])
+    return video, title
+
+
+class YouTube:
+    driver: Any = None
+    browser: Any = None
+    page: Any = None
+    video_id = ""
+
+    def close(self) -> None:
+        try:
+            if self.browser:
+                self.browser.close()
+        finally:
+            if self.driver:
+                self.driver.stop()
+            self.driver = self.browser = self.page = None
+
+    def spec(self) -> ToolSpec:
+        return ToolSpec(
+            "youtube_play",
+            "Play matching YouTube video",
+            VideoArgs,
+            RiskLevel.LOW_RISK,
+            "media_audio",
+            60,
+            lambda args: f"Search and play on YouTube: {args.model_dump()['query']}",
+            self.execute,
+        )
+
+    def execute(self, args: StrictToolArgs) -> tuple[ActionStatus, str, str]:
+        assert isinstance(args, VideoArgs)
+        try:
+            from playwright.sync_api import sync_playwright
+
+            if not self.page or self.page.is_closed():
+                self.close()
+                self.driver = sync_playwright().start()
+                engine = self.driver.chromium
+                try:
+                    self.browser = engine.launch(channel="msedge", headless=False, timeout=8000)
+                except Exception:
+                    self.browser = engine.launch(headless=False, timeout=5000)
+                self.page = self.browser.new_page(accept_downloads=False)
+                self.page.set_default_timeout(5000)
+            page = self.page
+            self.video_id = ""
+            page.goto(
+                "https://www.youtube.com/results?search_query=" + quote_plus(args.query),
+                wait_until="domcontentloaded",
+            )
+            if not page.url.startswith("https://www.youtube.com/results?"):
+                raise ValueError
+            links = page.locator("ytd-video-renderer a#video-title")
+            links.first.wait_for()
+            results = links.evaluate_all(
+                "els=>els.slice(0,12).map(a=>({href:a.getAttribute('href')||'',title:a.innerText}))"
+            )
+            video, title = select_video(args.query, results)
+            page.goto("https://www.youtube.com/watch?v=" + video, wait_until="domcontentloaded")
+            self.video_id = video
+            if not self.active():
+                raise ValueError
+            page.wait_for_function(
+                "()=>document.querySelector('#movie_player video.html5-main-video')"
+                " && !document.querySelector('.ad-showing')",
+                timeout=12000,
+            )
+            button = page.locator(".ytp-play-button")
+            if (
+                page.evaluate(
+                    "()=>document.querySelector('#movie_player video.html5-main-video').paused"
+                )
+                and button.is_visible()
+            ):
+                button.click(timeout=1500)
+            if self.active() and self._control("play", 15000)[0]:
+                return ActionStatus.VERIFIED, video, "Playing on YouTube: " + title
+        except Exception:
+            pass
+        return (
+            ActionStatus.FAILED,
+            "unverified",
+            "YouTube playback unverified. Check results, consent or browser.",
+        )
+
+    def active(self) -> bool:
+        return bool(
+            self.page
+            and not self.page.is_closed()
+            and self.video_id
+            and self.page.url.split("&")[0] == "https://www.youtube.com/watch?v=" + self.video_id
+        )
+
+    def media(self, action: str) -> tuple[bool, str]:
+        if not self.active() or action not in ("pause", "play"):
+            return default_win32_media_control(action)
+        return self._control(action, 4000)
+
+    def _control(self, action: str, timeout: int) -> tuple[bool, str]:
+        try:
+            self.page.wait_for_function(
+                "()=>document.querySelector('#movie_player video.html5-main-video')"
+                " && !document.querySelector('.ad-showing')",
+                timeout=2000,
+            )
+            start = self.page.evaluate(
+                """pause=>{const v=document.querySelector('#movie_player video.html5-main-video');
+                if(pause)v.pause();else v.play().catch(()=>{});return v.currentTime}""",
+                action == "pause",
+            )
+            self.page.wait_for_function(
+                """([pause,start])=>{
+                const v=document.querySelector('#movie_player video.html5-main-video');
+                return v && !document.querySelector('.ad-showing') && (pause?v.paused:
+                !v.paused && !v.ended && v.readyState>=3 && v.currentTime>start+0.35)}""",
+                arg=[action == "pause", start],
+                timeout=timeout,
+            )
+            return self.active(), "video state"
+        except Exception:
+            return False, "unverified"
+
+    def volume(self, action: str, level: int | None) -> tuple[bool, str]:
+        if not self.active():
+            return default_win32_volume_control(action, level)
+        if action == "set" and level is None:
+            return False, "missing level"
+        ok = self.page.evaluate(
+            """([a,n])=>{const v=document.querySelector('#movie_player video.html5-main-video');
+            if(a==='mute'||a==='unmute'){v.muted=a==='mute';return v.muted===(a==='mute')}
+            const target=a==='set'?n/100:Math.min(1,Math.max(0,v.volume+(a==='up'?0.1:-0.1)));
+            v.volume=target;return Math.abs(v.volume-target)<0.001}""",
+            [action, level],
+        )
+        return bool(ok), "video volume"

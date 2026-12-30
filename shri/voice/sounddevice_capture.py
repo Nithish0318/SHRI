@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from contextlib import suppress
 
 from shri.voice.audio import AudioChunk, BoundedAudioQueue
 
@@ -96,7 +97,11 @@ class SoundDeviceCapture:
                     device=resolved_device,
                     callback=_callback,
                 )
-                stream.start()
+                try:
+                    stream.start()
+                except Exception:
+                    stream.close()
+                    raise
                 self._stream = stream
                 self._running = True
                 return True
@@ -112,9 +117,8 @@ class SoundDeviceCapture:
             self._stream = None
             self._running = False
         if stream is not None:
-            try:
+            with suppress(Exception):
                 stream.stop()  # type: ignore[attr-defined]
+            with suppress(Exception):
                 stream.close()  # type: ignore[attr-defined]
-            except Exception:
-                pass
         self._queue.clear()

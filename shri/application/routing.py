@@ -10,10 +10,13 @@ from shri.core.models import (
     ProviderCompletedEvent,
     ProviderFailedEvent,
     ProviderRequest,
+    RequestOrigin,
+    ToolProposalEvent,
     UserRequest,
 )
 from shri.core.ports import IntelligenceProvider
 from shri.providers.registry import ProviderRegistry
+from shri.security.permission_manager import ApprovalCallback
 from shri.services.usage import UsageRecord, UsageTracker
 
 
@@ -50,6 +53,7 @@ class IntelligenceRouter:
         selected_provider_id: str,
         paid_api_enabled: bool,
         auto_local_fallback: bool = False,
+        approval_callback: ApprovalCallback | None = None,
         approved_image: bytes | None = None,
     ) -> RoutedReply:
         # 1. Always try deterministic local commands first.
@@ -110,14 +114,30 @@ class IntelligenceRouter:
             request_id=request.request_id,
             capability="image" if approved_image is not None else "text",
             context_text=request.text,
+            allowed_tool_names=(
+                "youtube_play",
+                "open_browser_url",
+                "launch_app",
+                "media_control",
+                "volume_control",
+            )
+            if selected_provider_id == "chatgpt_plan"
+            and request.origin in (RequestOrigin.TYPED, RequestOrigin.SPOKEN)
+            and approved_image is None
+            else (),
             approved_image=approved_image,
             cancellation=request.cancellation,
         )
+        proposals: list[ToolProposalEvent] = []
+        completed = False
         full_text = ""
         failed: ProviderFailedEvent | None = None
         async for event in provider.stream_reply(req):
             if isinstance(event, ProviderCompletedEvent):
+                completed = True
                 full_text = event.full_text
+            elif isinstance(event, ToolProposalEvent):
+                proposals.append(event)
             elif isinstance(event, ProviderFailedEvent):
                 failed = event
 
@@ -146,6 +166,19 @@ class IntelligenceRouter:
                 handled_locally=False,
                 offered_local_fallback=(failed.code != ErrorCode.CANCELLED),
             )
+
+        if proposals:
+            if (
+                completed
+                and len(proposals) == 1
+                and proposals[0].tool_name in req.allowed_tool_names
+            ):
+                call = proposals[0]
+                full_text = self._local.invoke(
+                    request, call.tool_name, call.arguments, approval_callback
+                ).reply_text
+            else:
+                full_text = "No action taken. Please request one supported action."
 
         self._usage.record(
             UsageRecord(

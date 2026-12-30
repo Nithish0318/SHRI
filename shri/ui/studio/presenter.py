@@ -321,10 +321,11 @@ class StudioPresenter:
             req,
             approval_callback=approval_callback,
             allow_ambiguous_clarification=(provider_id == "local_commands"),
+            defer_playback=self._on_route_request is not None,
         )
         if (
             resp.handled_locally
-            or provider_id == "local_commands"
+            or (provider_id == "local_commands" and not resp.deferred)
             or self._on_route_request is None
         ):
             return True, resp.reply_text, req, provider_id
