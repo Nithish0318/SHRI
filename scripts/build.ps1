@@ -12,6 +12,14 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
+if (Test-Path "frontend\package.json") {
+    Push-Location frontend
+    npm run build
+    $buildCode = $LASTEXITCODE
+    Pop-Location
+    if ($buildCode -ne 0) { exit $buildCode }
+}
+
 & $python -m PyInstaller `
     --noconfirm `
     --onedir `
@@ -19,6 +27,7 @@ if ($LASTEXITCODE -ne 0) {
     --name SHRI `
     --add-data "shri\config\defaults.json;shri\config" `
     --add-data "shri\config\personality.yaml;shri\config" `
+    --add-data "frontend\dist;frontend\dist" `
     --collect-submodules PySide6 `
     shri\__main__.py
 

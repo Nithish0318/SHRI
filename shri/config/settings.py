@@ -14,6 +14,21 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 LanguageChoice = Literal["Tanglish", "Tamil", "English"]
 ProviderChoice = Literal["local_commands", "ollama", "gemini", "openai", "chatgpt_plan"]
 MonitoringModeChoice = Literal["off", "basic", "smart", "intelligent"]
+ThemeChoice = Literal["digital-soul", "neural-orb", "living-universe"]
+QualityChoice = Literal["auto", "low", "medium", "high"]
+
+
+class AppearanceSettings(BaseModel):
+    """Validated UI appearance preferences."""
+
+    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+
+    theme: ThemeChoice = "digital-soul"
+    quality: QualityChoice = "auto"
+    motion_speed: float = Field(default=1.0, ge=0.5, le=2.0)
+    reduced_motion: bool = False
+    accent_override: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
+    floating_widget: bool = False
 
 
 def get_runtime_data_dir() -> Path:
@@ -54,6 +69,7 @@ class Settings(BaseModel):
     save_chat_history: bool = False
     approved_folders: list[str] = Field(default_factory=list)
     launch_at_login: bool = False
+    appearance: AppearanceSettings = Field(default_factory=AppearanceSettings)
 
     @field_validator("timezone")
     @classmethod
@@ -99,6 +115,12 @@ class SettingsStore:
         if not isinstance(raw, dict):
             raise ValueError("settings.json must contain a JSON object")
         merged = {**defaults, **raw}
+        # Safely migrate or recover corrupted appearance settings without losing other preferences.
+        if "appearance" in merged:
+            try:
+                AppearanceSettings.model_validate(merged["appearance"])
+            except Exception:
+                merged["appearance"] = defaults.get("appearance", {})
         settings = Settings.model_validate(merged)
         return settings.with_startup_safety()
 

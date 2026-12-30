@@ -1,0 +1,374 @@
+import React, { useEffect, useState } from "react";
+import type {
+  AppearanceConfig,
+  LanguageChoice,
+  QualityLevel,
+  ThemeId,
+} from "../bridge/contracts";
+import { useStudio } from "../state/useStudioStore";
+
+interface ThemeTileMeta {
+  id: ThemeId;
+  label: string;
+  subtitle: string;
+  bg: string;
+  accentA: string;
+  accentB: string;
+}
+
+const THEME_TILES: ThemeTileMeta[] = [
+  {
+    id: "digital-soul",
+    label: "Digital Soul",
+    subtitle: "Plum · Lavender & Rose particles",
+    bg: "radial-gradient(circle at 50% 35%, #3a1954 0%, #08040c 78%)",
+    accentA: "#B88CFF",
+    accentB: "#F39CD8",
+  },
+  {
+    id: "neural-orb",
+    label: "Neural Orb",
+    subtitle: "Obsidian · Cyan & Violet sphere",
+    bg: "radial-gradient(circle at 50% 35%, #0b2d47 0%, #030508 78%)",
+    accentA: "#22E7FF",
+    accentB: "#8854FF",
+  },
+  {
+    id: "living-universe",
+    label: "Living Universe",
+    subtitle: "Deep Teal · Emerald & Amber",
+    bg: "linear-gradient(180deg, #072229 0%, #041014 60%, #5b3818 100%)",
+    accentA: "#48F3C1",
+    accentB: "#F5A623",
+  },
+];
+
+export const SettingsPanel: React.FC = () => {
+  const {
+    snapshot,
+    selectProvider,
+    updateAppearance,
+    updateGeneralSettings,
+    setPreviewTheme,
+  } = useStudio();
+
+  const [owner, setOwner] = useState(snapshot.owner);
+  const [language, setLanguage] = useState<LanguageChoice>(snapshot.language);
+  const [draftApp, setDraftApp] = useState<AppearanceConfig>(snapshot.appearance);
+  const [savedFeedback, setSavedFeedback] = useState("");
+
+  useEffect(() => {
+    setOwner(snapshot.owner);
+    setLanguage(snapshot.language);
+    setDraftApp(snapshot.appearance);
+  }, [snapshot.owner, snapshot.language, snapshot.appearance]);
+
+  useEffect(() => {
+    return () => {
+      setPreviewTheme(null);
+    };
+  }, [setPreviewTheme]);
+
+  const currentProviderObj = snapshot.providers.find((p) => p.id === snapshot.provider);
+
+  const handleApplyAppearance = async () => {
+    await updateAppearance(draftApp);
+    setSavedFeedback("Appearance saved.");
+    window.setTimeout(() => setSavedFeedback(""), 2000);
+  };
+
+  const handleCancelAppearance = () => {
+    setDraftApp(snapshot.appearance);
+    setPreviewTheme(null);
+    setSavedFeedback("Restored previous appearance.");
+    window.setTimeout(() => setSavedFeedback(""), 2000);
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      {/* Provider & Model */}
+      <section style={cardStyle}>
+        <h3 style={sectionTitle}>Intelligence Provider</h3>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <select
+            aria-label="Select intelligence provider"
+            value={snapshot.provider}
+            onChange={(e) => void selectProvider(e.target.value)}
+            style={selectStyle}
+          >
+            {snapshot.providers.map((p) => {
+              const disabled =
+                (p.id === "gemini" || p.id === "openai") && !snapshot.permissions.paidApiEnabled;
+              return (
+                <option key={p.id} value={p.id} disabled={disabled}>
+                  {p.id} ({p.offline ? "offline" : "cloud"})
+                  {disabled ? " — enable Paid APIs first" : ""}
+                </option>
+              );
+            })}
+          </select>
+
+          {currentProviderObj && currentProviderObj.models.length > 0 && (
+            <select
+              aria-label="Select provider model"
+              value={currentProviderObj.selectedModel || currentProviderObj.models[0]}
+              onChange={(e) => void selectProvider(snapshot.provider, e.target.value)}
+              style={selectStyle}
+            >
+              {currentProviderObj.models.map((m) => (
+                <option key={m} value={m}>
+                  {m}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+      </section>
+
+      {/* General */}
+      <section style={cardStyle}>
+        <h3 style={sectionTitle}>Profile &amp; Language</h3>
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          <input
+            type="text"
+            value={owner}
+            onChange={(e) => setOwner(e.target.value)}
+            placeholder="Your name (greeting)"
+            aria-label="Your name"
+            style={inputStyle}
+          />
+          <select
+            aria-label="Language preference"
+            value={language}
+            onChange={(e) => setLanguage(e.target.value as LanguageChoice)}
+            style={selectStyle}
+          >
+            <option value="Tanglish">Tanglish</option>
+            <option value="Tamil">Tamil (தமிழ்)</option>
+            <option value="English">English</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => void updateGeneralSettings({ owner: owner.trim() || "Nithish", language })}
+            style={neutralBtn}
+          >
+            Save Profile
+          </button>
+        </div>
+      </section>
+
+      {/* Appearance */}
+      <section style={cardStyle}>
+        <h3 style={sectionTitle}>Appearance</h3>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 8 }}>
+          {THEME_TILES.map((tile) => {
+            const selected = draftApp.theme === tile.id;
+            return (
+              <button
+                key={tile.id}
+                type="button"
+                onClick={() => {
+                  setDraftApp((prev) => ({ ...prev, theme: tile.id }));
+                  setPreviewTheme(tile.id);
+                }}
+                aria-pressed={selected}
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 12,
+                  padding: 10,
+                  borderRadius: 12,
+                  background: selected ? "rgba(255,255,255,0.09)" : "rgba(255,255,255,0.03)",
+                  border: selected
+                    ? `1.5px solid ${tile.accentA}`
+                    : "1px solid var(--border-subtle)",
+                  color: "var(--text-primary)",
+                  textAlign: "left",
+                  cursor: "pointer",
+                }}
+              >
+                <div
+                  aria-hidden="true"
+                  style={{
+                    width: 48,
+                    height: 34,
+                    borderRadius: 8,
+                    background: tile.bg,
+                    border: `1px solid ${tile.accentA}`,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flexShrink: 0,
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 14,
+                      height: 14,
+                      borderRadius: "50%",
+                      background: `linear-gradient(135deg, ${tile.accentA}, ${tile.accentB})`,
+                    }}
+                  />
+                </div>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>{tile.label}</div>
+                  <div style={{ fontSize: 11.5, color: "var(--text-muted)" }}>{tile.subtitle}</div>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+
+        <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 10 }}>
+          <label style={labelCol}>
+            <span>Graphics Quality</span>
+            <select
+              value={draftApp.quality}
+              onChange={(e) =>
+                setDraftApp((prev) => ({ ...prev, quality: e.target.value as QualityLevel }))
+              }
+              style={selectStyle}
+            >
+              <option value="auto">Auto (Integrated GPU friendly)</option>
+              <option value="low">Low (30 FPS, 1k particles)</option>
+              <option value="medium">Medium (45 FPS, 5k particles)</option>
+              <option value="high">High (60 FPS, 15k particles)</option>
+            </select>
+          </label>
+
+          <label style={labelCol}>
+            <span>Motion Speed ({draftApp.motion_speed.toFixed(1)}x)</span>
+            <input
+              type="range"
+              min={0.5}
+              max={2.0}
+              step={0.1}
+              value={draftApp.motion_speed}
+              onChange={(e) =>
+                setDraftApp((prev) => ({ ...prev, motion_speed: parseFloat(e.target.value) }))
+              }
+            />
+          </label>
+
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+            <input
+              type="checkbox"
+              checked={draftApp.reduced_motion}
+              onChange={(e) =>
+                setDraftApp((prev) => ({ ...prev, reduced_motion: e.target.checked }))
+              }
+            />
+            <span>Reduced Motion (Static artwork)</span>
+          </label>
+
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+            <input
+              type="checkbox"
+              checked={draftApp.floating_widget}
+              onChange={(e) =>
+                setDraftApp((prev) => ({ ...prev, floating_widget: e.target.checked }))
+              }
+            />
+            <span>Show Floating Mini-Control</span>
+          </label>
+
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5 }}>
+            <span>Accent Override:</span>
+            <input
+              type="color"
+              aria-label="Accent color override"
+              value={draftApp.accent_override ?? "#B88CFF"}
+              onChange={(e) =>
+                setDraftApp((prev) => ({ ...prev, accent_override: e.target.value }))
+              }
+            />
+            <button
+              type="button"
+              onClick={() => setDraftApp((prev) => ({ ...prev, accent_override: null }))}
+              style={neutralBtn}
+            >
+              Reset Default
+            </button>
+          </div>
+
+          <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+            <button type="button" onClick={() => void handleApplyAppearance()} style={accentBtn}>
+              Apply
+            </button>
+            <button type="button" onClick={handleCancelAppearance} style={neutralBtn}>
+              Cancel
+            </button>
+          </div>
+          {savedFeedback && (
+            <div style={{ fontSize: 12, color: "var(--status-ok)" }}>{savedFeedback}</div>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+};
+
+const cardStyle: React.CSSProperties = {
+  padding: 13,
+  borderRadius: 14,
+  background: "rgba(255,255,255,0.04)",
+  border: "1px solid var(--border-subtle)",
+};
+
+const sectionTitle: React.CSSProperties = {
+  margin: "0 0 10px",
+  fontSize: 12,
+  textTransform: "uppercase",
+  letterSpacing: "0.08em",
+  color: "var(--text-muted)",
+};
+
+const labelCol: React.CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  gap: 5,
+  fontSize: 12.5,
+  color: "var(--text-secondary)",
+};
+
+const inputStyle: React.CSSProperties = {
+  width: "100%",
+  padding: "8px 10px",
+  borderRadius: 8,
+  background: "rgba(255,255,255,0.06)",
+  border: "1px solid var(--border-subtle)",
+  color: "var(--text-primary)",
+  fontSize: 13,
+};
+
+const selectStyle: React.CSSProperties = {
+  width: "100%",
+  padding: "8px 10px",
+  borderRadius: 8,
+  background: "#13131d",
+  border: "1px solid var(--border-subtle)",
+  color: "var(--text-primary)",
+  fontSize: 13,
+};
+
+const neutralBtn: React.CSSProperties = {
+  padding: "7px 12px",
+  borderRadius: 8,
+  background: "rgba(255,255,255,0.08)",
+  border: "1px solid var(--border-subtle)",
+  color: "var(--text-primary)",
+  fontSize: 12.5,
+  cursor: "pointer",
+};
+
+const accentBtn: React.CSSProperties = {
+  flex: 1,
+  padding: "8px 12px",
+  borderRadius: 8,
+  background: "var(--accent-primary)",
+  border: "none",
+  color: "#08040C",
+  fontWeight: 600,
+  fontSize: 12.5,
+  cursor: "pointer",
+};

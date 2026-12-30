@@ -8,24 +8,40 @@ import sys
 from shri.bootstrap import create_app_context
 
 
-def _run_gui(smoke_close: bool = False) -> int:
+def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
     import asyncio
 
     from PySide6.QtCore import QTimer
-    from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+    from PySide6.QtWidgets import QApplication, QMainWindow, QSystemTrayIcon
 
     ctx = create_app_context()
     app = QApplication.instance() or QApplication(sys.argv)
     tray_available = QSystemTrayIcon.isSystemTrayAvailable()
 
+    from shri.config.settings import AppearanceSettings, Settings
     from shri.core.models import UserRequest
     from shri.providers.gemini import GeminiApiProvider
     from shri.providers.openai_api import OpenAiApiProvider
     from shri.ui.main_window import MainWindow
+    from shri.ui.studio.host import StudioWindow, resolve_frontend_dist_dir
+    from shri.ui.studio.presenter import StudioPresenter
     from shri.ui.tray import ShriTray
+    from shri.ui.widgets.floating_orb import FloatingOrb
 
-    window: MainWindow | None = None
+    window: QMainWindow | None = None
+    floating_widget: FloatingOrb | None = None
     tray: ShriTray | None = None
+
+    def _refresh_window() -> None:
+        if window is not None:
+            refresh = getattr(window, "refresh_badges", None)
+            if callable(refresh):
+                refresh()
+        if floating_widget is not None:
+            floating_widget.update_state(
+                theme_id=ctx.settings.appearance.theme,
+                mic_muted=ctx.controller.permissions.microphone_muted,
+            )
 
     def route_request(req: UserRequest, provider_id: str) -> str:
         routed = asyncio.run(
@@ -48,8 +64,7 @@ def _run_gui(smoke_close: bool = False) -> int:
             if isinstance(prov, (GeminiApiProvider, OpenAiApiProvider)):
                 prov.set_paid_api_enabled(enabled)
         ctx.controller.update_permissions(cloud_enabled=enabled)
-        if window is not None:
-            window.refresh_badges()
+        _refresh_window()
 
     def save_api_key(secret_name: str, value: str) -> str:
         ctx.vault.set_secret(secret_name, value)
@@ -59,16 +74,14 @@ def _run_gui(smoke_close: bool = False) -> int:
         ok, msg = ctx.chatgpt_provider.sign_in_interactive()
         if ok:
             ctx.controller.update_permissions(cloud_enabled=True)
-            if window is not None:
-                window.refresh_badges()
+            _refresh_window()
         return f"ChatGPT OAuth: {msg}"
 
     def chatgpt_disconnect() -> str:
         ctx.chatgpt_provider.disconnect()
         if not ctx.settings.paid_api_enabled:
             ctx.controller.update_permissions(cloud_enabled=False)
-            if window is not None:
-                window.refresh_badges()
+            _refresh_window()
         return "ChatGPT OAuth: disconnected"
 
     def get_usage_summary() -> str:
@@ -76,10 +89,14 @@ def _run_gui(smoke_close: bool = False) -> int:
         return f"Estimated spend: {st.display_total} / ${st.limit_usd:.2f}"
 
     def do_quit() -> None:
+        if floating_widget is not None:
+            floating_widget.close()
         if tray is not None:
             tray.hide()
         if window is not None:
-            window.mark_force_quit()
+            mark_quit = getattr(window, "mark_force_quit", None)
+            if callable(mark_quit):
+                mark_quit()
             window.close()
         ctx.shutdown()
         app.quit()
@@ -89,6 +106,45 @@ def _run_gui(smoke_close: bool = False) -> int:
         setter = getattr(prov, "set_model", None)
         if callable(setter):
             setter(model_id)
+
+    def show_window() -> None:
+        if window is not None:
+            window.show()
+            window.raise_()
+            window.activateWindow()
+
+    def toggle_mute() -> None:
+        ctx.controller.update_permissions(
+            microphone_muted=not ctx.controller.permissions.microphone_muted
+        )
+        _refresh_window()
+
+    def pause_screen() -> None:
+        ctx.controller.update_permissions(monitoring_mode="off")
+        _refresh_window()
+
+    def stop_all() -> None:
+        ctx.controller.stop_all("tray_stop_all")
+        _refresh_window()
+
+    def sync_floating_widget(appearance: AppearanceSettings) -> None:
+        nonlocal floating_widget
+        if appearance.floating_widget:
+            if floating_widget is None:
+                floating_widget = FloatingOrb(
+                    show_window,
+                    on_toggle_mute=toggle_mute,
+                    on_stop_all=stop_all,
+                    theme_id=appearance.theme,
+                    always_on_top=True,
+                )
+            floating_widget.update_state(
+                theme_id=appearance.theme,
+                mic_muted=ctx.controller.permissions.microphone_muted,
+            )
+            floating_widget.show()
+        elif floating_widget is not None:
+            floating_widget.hide()
 
     oauth_ok, _ = asyncio.run(ctx.chatgpt_provider.health())
     if oauth_ok or ctx.settings.paid_api_enabled:
@@ -121,45 +177,82 @@ def _run_gui(smoke_close: bool = False) -> int:
         if isinstance(current_model, str):
             selected_models[pid] = current_model
 
-    window = MainWindow(
-        controller=ctx.controller,
-        request_handler=ctx.request_handler,
-        on_quit_requested=do_quit,
-        tray_available=tray_available,
-        provider_capabilities=caps,
-        selected_provider=ctx.settings.provider,
-        provider_models=provider_models,
-        selected_models=selected_models,
-        paid_api_enabled=ctx.settings.paid_api_enabled,
-        on_route_request=route_request,
-        on_model_changed=set_provider_model,
-        on_toggle_paid_api=toggle_paid_api,
-        on_save_api_key=save_api_key,
-        on_chatgpt_signin=chatgpt_signin,
-        on_chatgpt_disconnect=chatgpt_disconnect,
-        on_get_usage_summary=get_usage_summary,
-        initial_oauth_status="Connected (ChatGPT Plan)" if oauth_ok else "Not connected",
-    )
-    window.refresh_badges()
+    oauth_status_str = "Connected (ChatGPT Plan)" if oauth_ok else "Not connected"
 
-    def show_window() -> None:
-        window.show()
-        window.raise_()
-        window.activateWindow()
-
-    def toggle_mute() -> None:
-        ctx.controller.update_permissions(
-            microphone_muted=not ctx.controller.permissions.microphone_muted
+    def _build_classic_window() -> MainWindow:
+        w = MainWindow(
+            controller=ctx.controller,
+            request_handler=ctx.request_handler,
+            on_quit_requested=do_quit,
+            tray_available=tray_available,
+            provider_capabilities=caps,
+            selected_provider=ctx.settings.provider,
+            provider_models=provider_models,
+            selected_models=selected_models,
+            paid_api_enabled=ctx.settings.paid_api_enabled,
+            on_route_request=route_request,
+            on_model_changed=set_provider_model,
+            on_toggle_paid_api=toggle_paid_api,
+            on_save_api_key=save_api_key,
+            on_chatgpt_signin=chatgpt_signin,
+            on_chatgpt_disconnect=chatgpt_disconnect,
+            on_get_usage_summary=get_usage_summary,
+            initial_oauth_status=oauth_status_str,
         )
-        window.refresh_badges()
+        w.refresh_badges()
+        return w
 
-    def pause_screen() -> None:
-        ctx.controller.update_permissions(monitoring_mode="off")
-        window.refresh_badges()
+    def _fallback_to_classic() -> None:
+        nonlocal window
+        old = window
+        window = _build_classic_window()
+        window.show()
+        if old is not None:
+            mark_quit = getattr(old, "mark_force_quit", None)
+            if callable(mark_quit):
+                mark_quit()
+            old.close()
 
-    def stop_all() -> None:
-        ctx.controller.stop_all("tray_stop_all")
-        window.refresh_badges()
+    def _update_settings(updated: Settings) -> None:
+        ctx.settings = updated
+
+    dist_dir = resolve_frontend_dist_dir()
+    studio_available = (dist_dir / "index.html").exists()
+
+    if use_classic or not studio_available:
+        window = _build_classic_window()
+    else:
+        presenter = StudioPresenter(
+            controller=ctx.controller,
+            request_handler=ctx.request_handler,
+            settings_store=ctx.settings_store,
+            get_settings=lambda: ctx.settings,
+            update_settings=_update_settings,
+            notes=ctx.notes,
+            reminders=ctx.reminders,
+            usage_tracker=ctx.usage_tracker,
+            provider_capabilities=caps,
+            provider_models=provider_models,
+            selected_models=selected_models,
+            on_route_request=route_request,
+            on_model_changed=set_provider_model,
+            on_toggle_paid_api=toggle_paid_api,
+            on_save_api_key=save_api_key,
+            on_chatgpt_signin=chatgpt_signin,
+            on_chatgpt_disconnect=chatgpt_disconnect,
+            on_appearance_changed=sync_floating_widget,
+            initial_oauth_status=oauth_status_str,
+        )
+        window = StudioWindow(
+            presenter=presenter,
+            controller=ctx.controller,
+            event_bus=ctx.event_bus,
+            on_quit_requested=do_quit,
+            on_fallback_classic=_fallback_to_classic,
+            tray_available=tray_available,
+            dist_dir=dist_dir,
+        )
+        sync_floating_widget(ctx.settings.appearance)
 
     if tray_available:
         tray = ShriTray(
@@ -193,6 +286,16 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Launch the PySide6 window briefly and close cleanly",
     )
+    parser.add_argument(
+        "--classic-ui",
+        action="store_true",
+        help="Launch the classic native PySide6 window",
+    )
+    parser.add_argument(
+        "--studio-ui",
+        action="store_true",
+        help="Launch the interactive Studio UI (default when bundle exists)",
+    )
     args = parser.parse_args(argv)
 
     if args.smoke:
@@ -208,7 +311,8 @@ def main(argv: list[str] | None = None) -> int:
         finally:
             ctx.shutdown()
 
-    return _run_gui(smoke_close=args.gui_smoke)
+    use_classic = bool(args.classic_ui) and not bool(args.studio_ui)
+    return _run_gui(smoke_close=args.gui_smoke, use_classic=use_classic)
 
 
 if __name__ == "__main__":

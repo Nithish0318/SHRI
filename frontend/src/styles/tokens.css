@@ -1,0 +1,151 @@
+:root {
+  --bg-base: #08040c;
+  --bg-surface: rgba(20, 12, 30, 0.72);
+  --bg-surface-strong: rgba(24, 15, 36, 0.9);
+  --border-subtle: rgba(255, 255, 255, 0.11);
+  --border-strong: rgba(255, 255, 255, 0.2);
+  --text-primary: #f7f8fb;
+  --text-secondary: #b9becb;
+  --text-muted: #7f8798;
+  --accent-primary: #b88cff;
+  --accent-secondary: #f39cd8;
+  --accent-glow: rgba(184, 140, 255, 0.45);
+  --status-ok: #34d399;
+  --status-warn: #f59e0b;
+  --status-danger: #ef4444;
+  --font-sans: "Plus Jakarta Sans", "Inter", "Segoe UI", "Nirmala UI", "Latha", system-ui, sans-serif;
+  --header-height: 52px;
+  --drawer-width: 400px;
+}
+
+[data-theme="digital-soul"] {
+  --bg-base: #08040c;
+  --bg-surface: rgba(22, 12, 34, 0.68);
+  --bg-surface-strong: rgba(20, 11, 30, 0.92);
+  --accent-primary: #b88cff;
+  --accent-secondary: #f39cd8;
+  --accent-glow: rgba(184, 140, 255, 0.5);
+}
+
+[data-theme="neural-orb"] {
+  --bg-base: #030508;
+  --bg-surface: rgba(11, 18, 28, 0.68);
+  --bg-surface-strong: rgba(10, 16, 26, 0.92);
+  --accent-primary: #22e7ff;
+  --accent-secondary: #8854ff;
+  --accent-glow: rgba(34, 231, 255, 0.48);
+}
+
+[data-theme="living-universe"] {
+  --bg-base: #040d11;
+  --bg-surface: rgba(10, 24, 28, 0.68);
+  --bg-surface-strong: rgba(9, 21, 25, 0.92);
+  --accent-primary: #48f3c1;
+  --accent-secondary: #f5a623;
+  --accent-glow: rgba(72, 243, 193, 0.45);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+button,
+input,
+textarea,
+select {
+  font-family: inherit;
+}
+
+input,
+textarea {
+  user-select: text;
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+/* Custom thin scrollbars inside drawers */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+.studio-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: var(--bg-base);
+  overflow: hidden;
+}
+
+.studio-backdrop-scrim {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    circle at 50% 68%,
+    rgba(0, 0, 0, 0.18) 0%,
+    rgba(0, 0, 0, 0.48) 55%,
+    rgba(0, 0, 0, 0.65) 100%
+  );
+  z-index: 1;
+}
+
+.studio-theme-fade {
+  position: absolute;
+  inset: 0;
+  background: var(--bg-base);
+  pointer-events: none;
+  z-index: 40;
+  transition: opacity 220ms ease;
+}
+
+.glass-pill {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.glass-panel {
+  background: var(--bg-surface-strong);
+  border: 1px solid var(--border-subtle);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-theme-fade {
+    transition: none;
+  }
+}

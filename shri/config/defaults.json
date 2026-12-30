@@ -14,5 +14,13 @@
   "save_screen_content": false,
   "save_chat_history": false,
   "approved_folders": [],
-  "launch_at_login": false
+  "launch_at_login": false,
+  "appearance": {
+    "theme": "digital-soul",
+    "quality": "auto",
+    "motion_speed": 1.0,
+    "reduced_motion": false,
+    "accent_override": null,
+    "floating_widget": false
+  }
 }

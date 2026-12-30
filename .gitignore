@@ -34,3 +34,9 @@ scratch/
 chat_prompt.MD
 implementation.md
 implementation_old.txt
+UI_TASKS.md
+implementation.old.MD
+assets/UI_IMPLEMENTATION.md
+
+# Node modules
+frontend/node_modules/
