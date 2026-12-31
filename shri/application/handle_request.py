@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -17,6 +18,7 @@ from shri.core.errors import ShriError
 from shri.core.models import ActionResult, ActionStatus, RequestOrigin, UserRequest
 from shri.core.ports import Clock, NoteRepository, ReminderRepository, SystemClock
 from shri.core.response import ResponseKind
+from shri.security.access import Access
 from shri.security.permission_manager import ApprovalCallback
 
 _IN_MINUTES_RE = re.compile(r"\bin\s+(\d+)\s*(?:min|mins|minute|minutes)\b", re.IGNORECASE)
@@ -49,12 +51,16 @@ class CommandResponse:
 
     @classmethod
     def action(cls, result: ActionResult) -> CommandResponse:
-        success = result.status in (ActionStatus.VERIFIED, ActionStatus.SUBMITTED)
+        success = result.status == ActionStatus.VERIFIED
         return cls(
             result.request_id,
             result.summary,
             True,
-            kind=ResponseKind.ACTION_SUCCESS if success else ResponseKind.ACTION_ERROR,
+            kind=ResponseKind.ACTION_SUCCESS
+            if success
+            else ResponseKind.ACTION_PENDING
+            if result.status == ActionStatus.SUBMITTED
+            else ResponseKind.ACTION_ERROR,
         )
 
 
@@ -79,6 +85,40 @@ class RequestHandler:
         self._app_lookup = app_lookup
         self._choices: dict[RequestOrigin, tuple[float, list[Application]]] = {}
         self.context = ShortLivedContext()
+        self._ledger: dict[RequestOrigin, tuple[float, str, dict[str, object]]] = {}
+
+    @property
+    def access(self) -> Access:
+        return self._tool_executor.permission_manager.access
+
+    def allow_share(
+        self,
+        request: UserRequest,
+        destination: str,
+        preview: str,
+        approval: ApprovalCallback | None,
+    ) -> bool:
+        return self._tool_executor.permission_manager.authorize(
+            request_id=request.request_id + ":share:" + uuid.uuid4().hex,
+            source=request.origin.value,
+            tool_id="share_observation",
+            arguments={"destination": destination, "preview": preview},
+            target=destination,
+            cancellation=request.cancellation,
+            preview_text=f"Send to {destination}? {preview}",
+            approval_callback=approval,
+        ).allowed
+
+    def _resolve_folder(self, args: dict[str, object]) -> dict[str, object]:
+        if (
+            args.get("action") == "open_folder"
+            and self.access.configured
+            and self.access.has("files")
+        ):
+            for folder in self.access.roots():
+                if folder.name.casefold() == str(args.get("target")).casefold():
+                    return {**args, "target": str(folder)}
+        return args
 
     def invoke(
         self,
@@ -87,6 +127,8 @@ class RequestHandler:
         args: dict[str, object],
         approval: ApprovalCallback | None = None,
     ) -> CommandResponse:
+        if name == "desktop_control":
+            args = self._resolve_folder(args)
         if (
             name == "launch_app"
             and set(args) == {"app_id"}
@@ -112,11 +154,13 @@ class RequestHandler:
                 True,
                 needs_clarification=True,
             )
-        if result.status in (ActionStatus.VERIFIED, ActionStatus.SUBMITTED):
+        if result.status == ActionStatus.VERIFIED:
             if name == "launch_app":
                 app_label = str(args.get("app_id", ""))
                 if app_label.startswith("app_") and result.summary:
-                    cleaned = result.summary.removeprefix("Opened ").removeprefix("Focused ").rstrip(".")
+                    cleaned = (
+                        result.summary.removeprefix("Opened ").removeprefix("Focused ").rstrip(".")
+                    )
                     if cleaned:
                         app_label = cleaned
                 self.context.record_app(app_label, app_label)
@@ -161,14 +205,24 @@ class RequestHandler:
 
         raw = request.text.strip()
         lower = raw.lower()
+        if self.access.mode == "Read Only" and lower.startswith(("note ", "remind ")):
+            return CommandResponse(
+                request.request_id,
+                "Read Only mode is enabled.",
+                True,
+                kind=ResponseKind.ACTION_ERROR,
+            )
         lower_clean = lower.strip(" .?!,")
         is_explicit_user = request.origin in (RequestOrigin.TYPED, RequestOrigin.SPOKEN)
 
-        # Non-execution guards: questions ("how do I...") and negations ("... pannadha", "don't ...")
+        # Non-execution guards: questions ("how do I...") and negations ("... pannadha", "don't
+        # ...")
         if re.match(r"^(?:how\s+(?:do|can|to)\s+|what\s+happens\s+if\s+|eppadi\s+)", lower_clean):
             return CommandResponse(
                 request_id=request.request_id,
-                reply_text="That looks like a question rather than an action; no tool was executed.",
+                reply_text=(
+                    "That looks like a question rather than an action; no tool was executed."
+                ),
                 handled_locally=True,
             )
         if re.search(
@@ -180,6 +234,120 @@ class RequestHandler:
                 handled_locally=True,
             )
 
+        target = self.context.resolve_window_target()
+        if (
+            self.access.configured
+            and not target
+            and (
+                lower_clean.startswith(
+                    ("enter customer name", "ledger details ", "open ledger creation")
+                )
+                or lower_clean in {"save ledger", "save the ledger"}
+            )
+        ):
+            return CommandResponse(
+                request.request_id,
+                "Which application should I use?",
+                True,
+                needs_clarification=True,
+            )
+        if target and self.access.configured:
+            click = re.fullmatch(
+                r"(?:click|tap|select tab|open menu|open)\s+(?:on\s+)?(.+)", raw.rstrip(".?!"), re.I
+            )
+            field = re.fullmatch(r"(?:enter|set|fill)\s+(.+?)\s+(?:as|to)\s+(.+)", raw, re.I)
+            scroll = re.fullmatch("scroll (up|down)", lower_clean)
+            navigation = click and (
+                not lower_clean.startswith("open ")
+                or lower_clean.startswith("open menu ")
+                or lower_clean in {"open ledger creation", "open settings"}
+            )
+            if (
+                navigation
+                or field
+                or scroll
+                or lower_clean == "save the ledger"
+                or lower_clean == "save ledger"
+            ):
+                if defer_desktop:
+                    return CommandResponse(request.request_id, "", False, deferred=True)
+                if scroll:
+                    return self.invoke(
+                        request,
+                        "ui_scroll",
+                        {"title_substring": target, "direction": scroll[1]},
+                        approval_callback,
+                    )
+                if field or navigation:
+                    label = field[1] if field else click[1] if click else ""
+                    result = self.invoke(
+                        request,
+                        "navigate",
+                        dict(
+                            target=target,
+                            label=label,
+                            field=bool(field),
+                            value=field[2] if field else "",
+                        ),
+                        approval_callback,
+                    )
+                    if result.kind == ResponseKind.ACTION_SUCCESS:
+                        self.context.record_window(target)
+                        if label.lower() == "ledger creation":
+                            self._ledger[request.origin] = (time.monotonic(), target, {})
+                        if field and label.lower() in {"customer name", "ledger name"}:
+                            self._ledger[request.origin] = (
+                                time.monotonic(),
+                                target,
+                                {"ledger_name": field[2]},
+                            )
+                    return result
+                entry = self._ledger.pop(request.origin, None)
+                if (
+                    entry
+                    and entry[1] == target
+                    and time.monotonic() - entry[0] < 90
+                    and len(entry[2]) >= 5
+                ):
+                    return self.invoke(request, "tally_submit_ledger", entry[2], approval_callback)
+                return CommandResponse(
+                    request.request_id,
+                    "Provide ledger details as name | company | group | amount | Dr or Cr. "
+                    "Nothing saved.",
+                    True,
+                    needs_clarification=True,
+                )
+            if lower_clean.startswith("ledger details "):
+                self._ledger.pop(request.origin, None)
+                if defer_desktop:
+                    return CommandResponse(request.request_id, "", False, deferred=True)
+                fields = [x.strip() for x in raw[15:].split("|")]
+                if len(fields) == 5:
+                    ledger: dict[str, object] = dict(
+                        zip(
+                            (
+                                "ledger_name",
+                                "company_name",
+                                "group_name",
+                                "opening_amount",
+                                "direction",
+                            ),
+                            fields,
+                            strict=True,
+                        )
+                    )
+                    result = self.invoke(
+                        request, "tally_create_ledger_draft", ledger, approval_callback
+                    )
+                    if result.kind == ResponseKind.ACTION_SUCCESS:
+                        self._ledger[request.origin] = (time.monotonic(), target, ledger)
+                    return result
+                return CommandResponse(
+                    request.request_id,
+                    "Specify all five ledger details.",
+                    True,
+                    needs_clarification=True,
+                )
         # Compound commands (e.g. "Calculator open pannu and time enna?")
         if (
             not lower_clean.startswith(("note ", "remind "))
@@ -677,7 +845,8 @@ class RequestHandler:
                             target = resolved
                     return {"title_substring": target, "action": action}
 
-        # Tanglish / suffix form: "Andha window minimize pannu", "adha minimize pannu", "Calculator minimize pannu"
+        # Tanglish / suffix form: "Andha window minimize pannu", "adha minimize pannu",
+        # "Calculator minimize pannu"
         m_tan = re.match(
             r"^(?P<target>.+?)\s+(?P<action>minimize|maximize|restore|focus|close)"
             r"(?:\s+(?:pannu(?:nga)?|செய்|பண்ணு))?$",
@@ -713,6 +882,13 @@ class RequestHandler:
         self, request: UserRequest, query: str, approval: ApprovalCallback | None
     ) -> CommandResponse:
         apps: list[Application]
+        if not self.access.allows("launch_app", {}):
+            return CommandResponse(
+                request.request_id,
+                "Check application permissions in Settings.",
+                True,
+                kind=ResponseKind.ACTION_ERROR,
+            )
         if not self._app_lookup:
             # Compatibility with injected launchers in headless builds.
             name = {"calc": "calculator"}.get(key(query), key(query))

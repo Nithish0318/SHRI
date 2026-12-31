@@ -61,6 +61,7 @@ class MainWindow(ApprovalWindow):
         on_chatgpt_disconnect: Callable[[], str] | None = None,
         on_get_usage_summary: Callable[[], str] | None = None,
         on_manage_apps: Callable[[], None] | None = None,
+        on_manage_access: Callable[[], None] | None = None,
         on_toggle_mic_callback: Callable[[bool], None] | None = None,
         initial_oauth_status: str = "Not connected",
     ) -> None:
@@ -160,6 +161,10 @@ class MainWindow(ApprovalWindow):
             apps_button = QPushButton("Application Manager")
             apps_button.clicked.connect(on_manage_apps)
             header.addWidget(apps_button)
+        if on_manage_access:
+            access_button = QPushButton("Access and models")
+            access_button.clicked.connect(on_manage_access)
+            header.addWidget(access_button)
         root.addWidget(tabs, stretch=1)
 
         # Input row

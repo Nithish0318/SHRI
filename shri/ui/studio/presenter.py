@@ -44,6 +44,7 @@ class StudioPresenter:
         on_chatgpt_signin: Callable[[], str] | None = None,
         on_chatgpt_disconnect: Callable[[], str] | None = None,
         on_appearance_changed: Callable[[AppearanceSettings], None] | None = None,
+        custom_label: Callable[[], str] | None = None,
         on_custom_model_changed: Callable[[str, str], None] | None = None,
         voice_service: VoiceService | None = None,
         permission_manager: PermissionManager | None = None,
@@ -67,6 +68,7 @@ class StudioPresenter:
         self._on_chatgpt_signin = on_chatgpt_signin
         self._on_chatgpt_disconnect = on_chatgpt_disconnect
         self._on_appearance_changed = on_appearance_changed
+        self._custom_label = custom_label
         self._on_custom_model_changed = on_custom_model_changed
         self._voice_service = voice_service
         self._permission_manager = permission_manager
@@ -138,6 +140,8 @@ class StudioPresenter:
         if provider_id == "openai":
             return "OpenAI API" if cloud_enabled else "OpenAI (Paid off)"
         if provider_id == "custom":
+            if self._custom_label and self._custom_label() != "Custom":
+                return self._custom_label()
             settings = self._get_settings()
             if is_loopback_url(settings.custom_model_url):
                 return "Custom (Local)"
@@ -342,6 +346,7 @@ class StudioPresenter:
             or (provider_id == "local_commands" and not resp.deferred)
             or self._on_route_request is None
         ):
+            self._controller.finish_request(token)
             return True, resp.reply_text, req, provider_id
         return False, "", req, provider_id
 
@@ -443,6 +448,8 @@ class StudioPresenter:
         return msg
 
     def create_memory(self, title: str, body: str) -> list[dict[str, Any]]:
+        if self._controller.access.mode == "Read Only":
+            raise ValueError("Read Only mode is enabled")
         clean_title = title.strip() or "Note"
         clean_body = body.strip()
         if not clean_body:
@@ -452,6 +459,8 @@ class StudioPresenter:
         return self.snapshot()["memories"]  # type: ignore[no-any-return]
 
     def delete_memory(self, note_id: str) -> list[dict[str, Any]]:
+        if self._controller.access.mode == "Read Only":
+            raise ValueError("Read Only mode is enabled")
         self._notes.delete(note_id)
         self.bump_revision()
         return self.snapshot()["memories"]  # type: ignore[no-any-return]
@@ -484,7 +493,7 @@ class StudioPresenter:
                 "customModelUrl": settings.custom_model_url,
                 "customModelName": settings.custom_model_name,
             }
-        updated = settings.model_copy(update=updates)
+        updated = Settings.model_validate({**settings.model_dump(), **updates})
         self._settings_store.save(updated)
         self._update_settings(updated)
         if self._on_custom_model_changed is not None and (

@@ -49,6 +49,7 @@ class RestrictedWebPage(QWebEnginePage):
     def __init__(self, allowed_dev_origin: str | None, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._allowed_dev_origin = allowed_dev_origin
+        self.entry = (resolve_frontend_dist_dir() / "index.html").resolve()
 
     def acceptNavigationRequest(
         self,
@@ -61,9 +62,15 @@ class RestrictedWebPage(QWebEnginePage):
         qurl = url if isinstance(url, QUrl) else QUrl(url)
         scheme = qurl.scheme().lower()
         if scheme == "file":
-            return True
-        return bool(
-            self._allowed_dev_origin and qurl.toString().startswith(self._allowed_dev_origin)
+            return Path(qurl.toLocalFile()).resolve() == self.entry
+        if not self._allowed_dev_origin:
+            return False
+        allowed = QUrl(self._allowed_dev_origin)
+        return (
+            qurl.scheme() == "http"
+            and qurl.host() in {"localhost", "127.0.0.1"}
+            and qurl.host() == allowed.host()
+            and qurl.port() == allowed.port()
         )
 
 
@@ -82,6 +89,7 @@ class StudioWindow(ApprovalWindow):
         event_bus: EventBus,
         on_quit_requested: Callable[[], None],
         on_manage_apps: Callable[[], None] | None = None,
+        on_manage_access: Callable[[], None] | None = None,
         on_fallback_classic: Callable[[], None] | None = None,
         tray_available: bool = True,
         dist_dir: Path | None = None,
@@ -120,6 +128,7 @@ class StudioWindow(ApprovalWindow):
         dev_url = os.environ.get("SHRI_STUDIO_DEV_URL", "").strip() or None
         self._web = QWebEngineView(central)
         self._page = RestrictedWebPage(dev_url, self._web)
+        self._page.entry = ((dist_dir or resolve_frontend_dist_dir()) / "index.html").resolve()
         self._page.setBackgroundColor(QColor("#08040C"))
         settings = self._page.settings()
         settings.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
@@ -148,6 +157,7 @@ class StudioWindow(ApprovalWindow):
             on_window_action=self._handle_window_action,
             on_open_external=self._handle_open_external,
             on_manage_apps=on_manage_apps,
+            on_manage_access=on_manage_access,
             on_update_voice=self._handle_update_voice,
             on_test_mic=self._handle_test_mic,
             on_test_speaker=self._handle_test_speaker,
@@ -259,8 +269,12 @@ class StudioWindow(ApprovalWindow):
             try:
                 reply = self._presenter.route_remote(req, provider_id)
                 self._remote_reply_ready.emit(pending_msg["id"], provider_id, reply)
-            except Exception as exc:
-                self._remote_reply_ready.emit(pending_msg["id"], provider_id, f"Error: {exc}")
+            except Exception:
+                self._remote_reply_ready.emit(
+                    pending_msg["id"], provider_id, "Could not complete this request."
+                )
+            finally:
+                self._controller.finish_request(req.cancellation)
 
         self._bg_executor.submit(_worker)
         return {"userMessage": user_msg, "assistantMessage": pending_msg}
@@ -378,6 +392,8 @@ class StudioWindow(ApprovalWindow):
                 handle.startSystemMove()
 
     def _handle_open_external(self, url: str) -> bool:
+        if not self._controller.access.allows("open_browser_url", {"url": url}):
+            return False
         parsed = QUrl(url)
         if parsed.scheme().lower() not in ("http", "https"):
             return False

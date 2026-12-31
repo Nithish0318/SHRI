@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import urllib.error
 import urllib.request
 from collections.abc import AsyncIterator, Callable
+from pathlib import Path
 from urllib.parse import urlparse
 
-from shri.config.settings import is_loopback_url
+from shri.config.settings import Settings, is_loopback_url
 from shri.core.errors import ErrorCode
 from shri.core.models import (
     ProviderCapability,
@@ -20,6 +23,7 @@ from shri.core.models import (
     ToolProposalEvent,
 )
 from shri.providers.plan_tools import chat_functions
+from shri.providers.probes import adapt, image_content, parse_response, probe
 from shri.security.credentials import CredentialVault, CredentialVaultError
 
 CustomTransport = Callable[[str, dict[str, str], dict[str, object], float], tuple[str, list[str]]]
@@ -44,7 +48,13 @@ def _default_transport(
     """Execute HTTP POST and return (content_type, lines)."""
     body = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout_seconds) as resp:
+
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args: object, **kwargs: object) -> None:
+            return None
+
+    opener = urllib.request.build_opener(NoRedirect())
+    with opener.open(req, timeout=timeout_seconds) as resp:
         content_type = str(resp.headers.get("Content-Type", "")).lower()
         lines: list[str] = []
         if "text/event-stream" in content_type:
@@ -57,7 +67,8 @@ def _default_transport(
 
 
 class CustomOpenAiProvider:
-    """OpenAI-compatible Chat Completions adapter with user-configured URL, model, and optional key."""
+    """OpenAI-compatible Chat Completions adapter with user-configured URL, model, and
+    optional key."""
 
     SECRET_KEY = "custom_api_key"
 
@@ -70,6 +81,7 @@ class CustomOpenAiProvider:
         paid_api_enabled: bool = False,
         transport: CustomTransport | None = None,
         timeout_seconds: float = 30.0,
+        profile: Path | None = None,
     ) -> None:
         self._vault = vault
         self._base_url = base_url.strip()
@@ -77,6 +89,69 @@ class CustomOpenAiProvider:
         self._paid_api_enabled = paid_api_enabled
         self._transport = transport or _default_transport
         self._timeout_seconds = timeout_seconds
+        self.profile = profile
+        self.protocol = "Chat Completions"
+        self.display_name = "Custom"
+        self._checks: dict[str, list[str]] = {}
+        if profile and profile.exists():
+            try:
+                data = json.loads(profile.read_text(encoding="utf8"))
+                if data["protocol"] in ("Chat Completions", "Responses"):
+                    self.protocol = data["protocol"]
+                    self.display_name = str(data["name"])
+                    self._checks = data["checks"] if isinstance(data["checks"], dict) else {}
+            except (ValueError, OSError, KeyError, TypeError):
+                pass
+
+    def save_profile(self) -> None:
+        if self.profile:
+            self.profile.write_text(
+                json.dumps(
+                    dict(protocol=self.protocol, name=self.display_name, checks=self._checks)
+                ),
+                encoding="utf8",
+            )
+
+    @property
+    def endpoint(self) -> str:
+        base = (
+            Settings.validate_custom_model_url(self._base_url)
+            .rstrip("/")
+            .removesuffix("/chat/completions")
+            .removesuffix("/responses")
+        )
+        if not base:
+            raise ValueError("Set a Base URL first")
+        return base + ("/responses" if self.protocol == "Responses" else "/chat/completions")
+
+    @staticmethod
+    def key_name(endpoint: str) -> str:
+        return "custom_" + hashlib.sha256(endpoint.encode()).hexdigest()
+
+    @property
+    def identity(self) -> str:
+        return self.key_name(self.endpoint) + "|" + self.model_id
+
+    @property
+    def verified(self) -> set[str]:
+        try:
+            return set(self._checks.get(self.identity, []))
+        except (ValueError, TypeError):
+            return set()
+
+    def check_connection(self) -> set[str]:
+        endpoint = self.endpoint
+        identity = self.identity
+        headers = {"Content-Type": "application/json"}
+        key = self._vault.get_secret(self.key_name(endpoint))
+        if key:
+            headers["Authorization"] = "Bearer " + key
+        checks = probe(
+            self.model_id, self.protocol, lambda data: self._transport(endpoint, headers, data, 8)
+        )
+        self._checks[identity] = sorted(checks)
+        self.save_profile()
+        return checks
 
     @property
     def base_url(self) -> str:
@@ -117,8 +192,8 @@ class CustomOpenAiProvider:
         return ProviderCapability(
             provider_id="custom",
             text=True,
-            image=False,
-            tools=True,
+            image="image" in self.verified,
+            tools="tools" in self.verified,
             native_audio=False,
             offline=local,
             billing_type="free_local" if local else "custom_endpoint",
@@ -129,6 +204,10 @@ class CustomOpenAiProvider:
             return False, "custom_url_missing"
         if not self._model_id:
             return False, "custom_model_missing"
+        try:
+            _ = self.endpoint
+        except ValueError:
+            return False, "invalid_custom_url"
         parsed = urlparse(self._base_url)
         scheme = parsed.scheme.lower()
         if scheme not in {"http", "https"} or not parsed.hostname:
@@ -160,19 +239,28 @@ class CustomOpenAiProvider:
             )
             return
 
+        endpoint = self.endpoint
+        protocol = self.protocol
+        checked = self.verified
+        if request.approved_image and "image" not in checked:
+            yield ProviderFailedEvent(
+                request_id=request.request_id,
+                code=ErrorCode.PERMISSION_DENIED,
+                message="Verify image support first.",
+            )
+            return
         api_key: str | None = None
         try:
-            api_key = self._vault.get_secret(self.SECRET_KEY)
+            api_key = self._vault.get_secret(self.key_name(endpoint))
         except CredentialVaultError:
             api_key = None
 
-        endpoint = normalize_chat_completions_url(self._base_url)
         headers: dict[str, str] = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
-        messages: list[dict[str, str]] = []
-        if request.allowed_tool_names:
+        messages: list[dict[str, object]] = []
+        if request.allowed_tool_names and "tools" in checked:
             messages.append(
                 {
                     "role": "system",
@@ -187,25 +275,32 @@ class CustomOpenAiProvider:
                     ),
                 }
             )
-        messages.append({"role": "user", "content": request.context_text})
+        messages.append(
+            {
+                "role": "user",
+                "content": image_content(request.context_text, request.approved_image)
+                if request.approved_image
+                else request.context_text,
+            }
+        )
         payload: dict[str, object] = {
             "model": self._model_id,
             "messages": messages,
-            "stream": True,
+            "stream": "stream" in checked,
         }
-        if request.allowed_tool_names:
+        if request.allowed_tool_names and "tools" in checked:
             payload["tools"] = chat_functions(request.allowed_tool_names)
             payload["tool_choice"] = "auto"
 
         try:
-            content_type, lines = self._transport(
-                endpoint, headers, payload, self._timeout_seconds
+            content_type, lines = await asyncio.to_thread(
+                self._transport, endpoint, headers, adapt(payload, protocol), self._timeout_seconds
             )
+            if protocol == "Responses":
+                content_type, lines = "application/json", [json.dumps(parse_response(lines))]
         except urllib.error.HTTPError as exc:
             err_code = (
-                ErrorCode.QUOTA_EXCEEDED
-                if exc.code == 429
-                else ErrorCode.PROVIDER_UNAVAILABLE
+                ErrorCode.QUOTA_EXCEEDED if exc.code == 429 else ErrorCode.PROVIDER_UNAVAILABLE
             )
             yield ProviderFailedEvent(
                 request_id=request.request_id,
@@ -231,9 +326,7 @@ class CustomOpenAiProvider:
 
         chunks: list[str] = []
         tool_call_acc: dict[int, dict[str, str]] = {}
-        if "text/event-stream" in content_type or any(
-            line.startswith("data:") for line in lines
-        ):
+        if "text/event-stream" in content_type or any(line.startswith("data:") for line in lines):
             for line in lines:
                 if not line.startswith("data:"):
                     continue
@@ -278,7 +371,9 @@ class CustomOpenAiProvider:
                         if isinstance(name, str) and name:
                             tool_call_acc[idx] = {
                                 "name": name,
-                                "arguments": raw_args if isinstance(raw_args, str) else json.dumps(raw_args),
+                                "arguments": raw_args
+                                if isinstance(raw_args, str)
+                                else json.dumps(raw_args),
                             }
             except ValueError:
                 yield ProviderFailedEvent(
@@ -292,14 +387,14 @@ class CustomOpenAiProvider:
         for idx in sorted(tool_call_acc):
             entry = tool_call_acc[idx]
             name = entry["name"]
-            if not name:
+            if not name or name not in request.allowed_tool_names or "tools" not in checked:
                 continue
             try:
                 parsed_args = json.loads(entry["arguments"] or "{}")
             except ValueError:
-                parsed_args = {}
+                continue
             if not isinstance(parsed_args, dict):
-                parsed_args = {}
+                continue
             emitted_tools = True
             yield ToolProposalEvent(
                 request_id=request.request_id,

@@ -103,6 +103,13 @@ class ExplainScreenUseCase:
             )
 
         payload_text = redact_sensitive_text(edited_text)
+        if payload_text != edited_text:
+            return ExplainOutcome(
+                sent=False,
+                provider_id=chosen_provider_id,
+                reply_text="Review the redacted preview before sending.\n" + payload_text,
+                reason="review_required",
+            )
         try:
             reply = await self._transport(
                 chosen_provider_id,

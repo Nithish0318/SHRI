@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from concurrent.futures import CancelledError
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 
 class CancellationToken:
@@ -43,3 +46,17 @@ class CancellationToken:
                 self._callbacks.append(callback)
         if run_now:
             callback()
+
+_stop: ContextVar[Callable[[],bool]] = ContextVar("tool_stop",default=lambda:False)
+
+@contextmanager
+def guard(stop:Callable[[],bool])->Iterator[None]:
+    token=_stop.set(stop)
+    try:
+        yield
+    finally:
+        _stop.reset(token)
+
+def checkpoint()->None:
+    if _stop.get()():
+        raise CancelledError

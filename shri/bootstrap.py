@@ -96,6 +96,12 @@ class AppContext:
     workflow_store: WorkflowStore
     workflow_replayer: WorkflowReplayer
 
+    @property
+    def custom_provider(self)->CustomOpenAiProvider:
+        model=self.provider_registry.get("custom")
+        assert isinstance(model,CustomOpenAiProvider)
+        return model
+
     def shutdown(self) -> None:
         """Stop tasks, clear approvals, and release executors in reverse order."""
         self.controller.stop_all("shutdown")
@@ -136,10 +142,14 @@ def create_app_context(
         clock=active_clock,
     )
 
+    from shri.security.access import Access
+    permission_manager.access=Access(resolved_dir/"access.json")
     tool_registry = ToolRegistry()
     tool_registry.register(SYSTEM_STATUS_TOOL)
     catalog = app_index if app_launcher is default_win32_launcher else None
     tool_registry.register(build_launch_app_tool(launcher=app_launcher, catalog=catalog))
+    from shri.tools.navigation import NAVIGATION
+    tool_registry.register(NAVIGATION)
     tool_registry.register(DESKTOP_TOOL)
     tool_registry.register(build_open_browser_url_tool())
     tool_registry.register(
@@ -154,6 +164,7 @@ def create_app_context(
     def _get_approved_roots() -> list[Path]:
         return [Path(p) for p in settings_store.load().approved_folders]
 
+    permission_manager.access.roots=_get_approved_roots
     shared_file_mgr = SafeFileManager(approved_roots=_get_approved_roots())
     tool_registry.register(build_search_files_tool(_get_approved_roots))
     tool_registry.register(build_copy_file_tool(_get_approved_roots))
@@ -238,6 +249,7 @@ def create_app_context(
     provider_registry.register(
         CustomOpenAiProvider(
             vault=vault,
+            profile=resolved_dir/"custom_profile.json",
             base_url=settings.custom_model_url,
             model_name=settings.custom_model_name,
             paid_api_enabled=settings.paid_api_enabled,
@@ -267,6 +279,7 @@ def create_app_context(
         )
         return routed
 
+    controller.access=permission_manager.access
     voice_service = VoiceService(
         controller=controller,
         request_handler=request_handler,

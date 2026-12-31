@@ -11,6 +11,7 @@ from pathlib import Path
 
 from pydantic import Field
 
+from shri.core.cancellation import checkpoint
 from shri.core.errors import ErrorCode, ShriError
 from shri.core.models import ActionStatus
 from shri.security.policy import RiskLevel
@@ -83,7 +84,9 @@ class SafeFileManager:
         dst = self._resolve_approved(path)
         if dst.exists():
             raise ShriError(ErrorCode.VALIDATION_FAILED, f"Collision: {dst.name} already exists.")
+        checkpoint()
         dst.parent.mkdir(parents=True, exist_ok=True)
+        checkpoint()
         dst.write_text(content, encoding="utf-8")
         entry = FileJournalEntry(op="create", src=None, dst=dst, dst_hash_after=file_sha256(dst))
         self.journal.append(entry)
@@ -96,8 +99,10 @@ class SafeFileManager:
             raise ShriError(ErrorCode.NOT_FOUND, f"Source not found: {src.name}")
         if dst.exists():
             raise ShriError(ErrorCode.VALIDATION_FAILED, f"Collision: {dst.name} already exists.")
+        checkpoint()
         dst.parent.mkdir(parents=True, exist_ok=True)
         try:
+            checkpoint()
             shutil.move(str(src), str(dst))
         except OSError as exc:
             raise ShriError(
@@ -115,7 +120,9 @@ class SafeFileManager:
             raise ShriError(ErrorCode.NOT_FOUND, f"Source not found: {src.name}")
         if dst.exists():
             raise ShriError(ErrorCode.VALIDATION_FAILED, f"Collision: {dst.name} already exists.")
+        checkpoint()
         dst.parent.mkdir(parents=True, exist_ok=True)
+        checkpoint()
         shutil.copy2(str(src), str(dst))
         entry = FileJournalEntry(op="copy", src=src, dst=dst, dst_hash_after=file_sha256(dst))
         self.journal.append(entry)
@@ -130,6 +137,7 @@ class SafeFileManager:
             raise ShriError(ErrorCode.NOT_FOUND, f"Source not found: {src.name}")
         if dst.exists():
             raise ShriError(ErrorCode.VALIDATION_FAILED, f"Collision: {dst.name} already exists.")
+        checkpoint()
         shutil.move(str(src), str(dst))
         entry = FileJournalEntry(op="rename", src=src, dst=dst, dst_hash_after=file_sha256(dst))
         self.journal.append(entry)
@@ -193,9 +201,11 @@ class SafeFileManager:
                 if entry.src.exists():
                     skipped.append(f"collision:{entry.src.name}")
                     continue
+                checkpoint()
                 shutil.move(str(entry.dst), str(entry.src))
                 undone += 1
             elif entry.op in {"create", "copy"}:
+                checkpoint()
                 entry.dst.unlink()
                 undone += 1
         return undone, skipped
@@ -290,6 +300,7 @@ def build_copy_file_tool(
             if not src_res.exists():
                 raise ShriError(ErrorCode.NOT_FOUND, f"Source not found: {src_res.name}")
             dst_res.parent.mkdir(parents=True, exist_ok=True)
+            checkpoint()
             shutil.copy2(str(src_res), str(dst_res))
             return ActionStatus.VERIFIED, "copy_overwrite", f"Copied (overwrote) {dst_res.name}."
         entry = mgr.copy_file(src_p, dst_p)

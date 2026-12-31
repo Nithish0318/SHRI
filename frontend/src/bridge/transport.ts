@@ -101,7 +101,10 @@ export class StudioTransport {
     onSnapshot: (snap: StudioSnapshot) => void,
     onAudio: (levels: AudioLevelsPayload) => void
   ): Promise<boolean> {
-    if (typeof window !== "undefined" && window.qt?.webChannelTransport && window.QWebChannel) {
+    for(let i=0;i<40 && !(window.qt?.webChannelTransport && window.QWebChannel);i++){
+      await new Promise(resolve=>window.setTimeout(resolve,100));
+    }
+    if (window.qt?.webChannelTransport && window.QWebChannel) {
       return new Promise<boolean>((resolve) => {
         new window.QWebChannel!(
           window.qt!.webChannelTransport,
@@ -140,7 +143,7 @@ export class StudioTransport {
 
   async getSnapshot(): Promise<BridgeResult<StudioSnapshot>> {
     if (!this.bridge) {
-      return { ok: true, data: SYNTHETIC_DEFAULT_SNAPSHOT };
+      return { ok:false,error:"Bridge not connected" };
     }
     const raw = await Promise.resolve(this.bridge.getSnapshot());
     return parseBridgeResponse<StudioSnapshot>(raw);
@@ -250,6 +253,12 @@ export class StudioTransport {
       return { ok: false, error: "Open SHRI on Windows to manage installed applications." };
     }
     return parseBridgeResponse(await Promise.resolve(this.bridge.manageApps()));
+  }
+  async manageAccess(): Promise<BridgeResult> {
+    if (!this.bridge?.manageAccess) {
+      return { ok: false, error: "Open SHRI on Windows to manage installed applications." };
+    }
+    return parseBridgeResponse(await Promise.resolve(this.bridge.manageAccess()));
   }
 
   async updateVoiceSettings(payload: Record<string, unknown>): Promise<BridgeResult> {

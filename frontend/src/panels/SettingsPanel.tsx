@@ -47,10 +47,10 @@ export const SettingsPanel: React.FC = () => {
   const {
     snapshot,
     selectProvider,
-    saveApiKey,
     updateAppearance,
     updateGeneralSettings,
     manageApps,
+    manageAccess,
     updateVoiceSettings,
     testMicrophone,
     testSpeaker,
@@ -63,7 +63,6 @@ export const SettingsPanel: React.FC = () => {
   const [draftApp, setDraftApp] = useState<AppearanceConfig>(snapshot.appearance);
   const [customUrl, setCustomUrl] = useState(snapshot.customModel?.url ?? "");
   const [customModel, setCustomModel] = useState(snapshot.customModel?.modelName ?? "");
-  const [customKey, setCustomKey] = useState("");
   const [customStatus, setCustomStatus] = useState("");
   const [savedFeedback, setSavedFeedback] = useState("");
   const [audioTestStatus, setAudioTestStatus] = useState("");
@@ -168,14 +167,7 @@ export const SettingsPanel: React.FC = () => {
                 aria-label="Custom Model Name"
                 style={inputStyle}
               />
-              <input
-                type="password"
-                value={customKey}
-                onChange={(e) => setCustomKey(e.target.value)}
-                placeholder="API Key (optional for localhost)"
-                aria-label="Custom Model API Key"
-                style={inputStyle}
-              />
+              <small>Set the key and test this endpoint in Access and models.</small>
               <button
                 type="button"
                 onClick={async () => {
@@ -184,10 +176,7 @@ export const SettingsPanel: React.FC = () => {
                       customModelUrl: customUrl.trim(),
                       customModelName: customModel.trim(),
                     });
-                    if (customKey.trim()) {
-                      await saveApiKey("custom_api_key", customKey.trim());
-                      setCustomKey("");
-                    }
+
                     setCustomStatus("Custom model configuration saved.");
                   } catch (err) {
                     setCustomStatus(err instanceof Error ? err.message : "Failed to save custom model.");
@@ -393,6 +382,9 @@ export const SettingsPanel: React.FC = () => {
           </span>
           <button type="button" style={{ ...neutralBtn, whiteSpace: "nowrap" }} onClick={() => void manageApps()}>
             Manage apps
+          </button>
+          <button type="button" style={{ ...neutralBtn, whiteSpace: "nowrap" }} onClick={() => void manageAccess()}>
+            Access and models
           </button>
         </div>
       </section>

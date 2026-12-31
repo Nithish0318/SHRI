@@ -7,7 +7,7 @@ from pathlib import Path
 from shri.application.execute_tool import ToolExecutor
 from shri.bootstrap import create_app_context
 from shri.core.cancellation import CancellationToken
-from shri.core.models import ActionStatus, ProviderCapability, RequestOrigin, UserRequest
+from shri.core.models import ActionStatus, ProviderCapability, RequestOrigin
 from shri.security.approvals import ApprovalBroker, ApprovalTicket
 from shri.security.permission_manager import PermissionManager, PermissionStore
 from shri.security.policy import (
@@ -47,7 +47,7 @@ def test_level1_low_risk_auto_executes_without_confirmation(tmp_runtime_dir: Pat
     )
     registry.register(
         build_volume_control_tool(
-            controller=lambda a, l: (volume_calls.append((a, l)) or True, f"ok:{a}")
+            controller=lambda a, level: (volume_calls.append((a, level)) or True, f"ok:{a}")
         )
     )
     registry.register(
@@ -145,7 +145,7 @@ def test_untrusted_content_and_non_explicit_never_auto_execute() -> None:
             tool_name="launch_app",
             raw_args={"app_id": "chrome"},
             cancellation=CancellationToken(),
-            approval_callback=lambda t: (prompted.append(t.tool_id) or False),
+            approval_callback=lambda t: prompted.append(t.tool_id) or False,
             explicit_user_request=False,
         )
         assert prompted == ["launch_app"]
@@ -276,9 +276,12 @@ def test_level2_medium_risk_options_persistence_and_revocation(tmp_runtime_dir: 
 def test_argument_aware_risk_evaluation() -> None:
     policies = create_default_policy_registry()
 
-    # Window control: focus/minimize/maximize -> LOW_RISK; close -> MEDIUM_RISK; unsaved -> HIGH_RISK
+    # Window control: focus/minimize/maximize -> LOW_RISK; close -> MEDIUM_RISK; unsaved ->
+    # HIGH_RISK
     assert (
-        policies.evaluate("window_control", {"title_substring": "Chrome", "action": "minimize"}).risk
+        policies.evaluate(
+            "window_control", {"title_substring": "Chrome", "action": "minimize"}
+        ).risk
         == RiskLevel.LOW_RISK
     )
     assert (
@@ -379,7 +382,7 @@ def test_level3_high_risk_always_confirms_and_cannot_be_persisted(tmp_runtime_di
             tool_name="send_email",
             raw_args={"recipient": "alice@example.com", "message": "Hello again"},
             cancellation=CancellationToken(),
-            approval_callback=lambda t: (prompts.append(t) or PermissionDecision.DENY),
+            approval_callback=lambda t: prompts.append(t) or PermissionDecision.DENY,
         )
         assert r2.status == ActionStatus.DENIED
         assert len(prompts) == 2

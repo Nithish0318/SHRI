@@ -25,6 +25,8 @@ class AssistantController:
         broker: ApprovalBroker,
         permission_manager: PermissionManager | None = None,
     ) -> None:
+        from shri.security.access import Access
+        self.access=Access()
         self._bus = event_bus
         self._broker = broker
         self._permission_manager = permission_manager
@@ -55,6 +57,8 @@ class AssistantController:
             self._state = new_state
         self._bus.publish(StateChangedEvent(previous=prev, current=new_state))
 
+
+
     def update_permissions(
         self,
         *,
@@ -62,6 +66,10 @@ class AssistantController:
         monitoring_mode: str | None = None,
         cloud_enabled: bool | None = None,
     ) -> PermissionState:
+        if monitoring_mode and monitoring_mode!="off" and not self.access.has("screen"):
+            raise ValueError("Enable screen observation in Settings")
+        if microphone_muted is False and not self.access.has("mic"):
+            raise ValueError("Enable microphone access in Settings")
         with self._lock:
             updated = PermissionState(
                 microphone_muted=(

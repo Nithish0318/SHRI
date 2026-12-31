@@ -100,7 +100,8 @@ def test_local_commands_time_notes_reminders_and_clarification(tmp_runtime_dir: 
             approval_callback=lambda _t: False,
         )
         assert r_yt.handled_locally is True
-        assert "Opened https://www.youtube.com in chrome" in r_yt.reply_text
+        assert r_yt.kind.value=="action_pending"
+        assert "Requested https://www.youtube.com in chrome" in r_yt.reply_text
 
         r_yt_ta = ctx.request_handler.handle(
             UserRequest(
@@ -111,6 +112,6 @@ def test_local_commands_time_notes_reminders_and_clarification(tmp_runtime_dir: 
             approval_callback=lambda _t: False,
         )
         assert r_yt_ta.handled_locally is True
-        assert "Opened https://www.youtube.com in chrome" in r_yt_ta.reply_text
+        assert "Requested https://www.youtube.com in chrome" in r_yt_ta.reply_text
     finally:
         ctx.shutdown()

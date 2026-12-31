@@ -53,7 +53,16 @@ class WorkflowTemplate:
 
 def _sanitize_args_template(args: dict[str, object]) -> dict[str, object]:
     for key in args:
-        if key.lower() in _FORBIDDEN_FIELDS:
+        value = args[key]
+        if (
+            not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", key)
+            or any(
+                part in _FORBIDDEN_FIELDS | {"key", "credential", "cookie", "authorization"}
+                for part in key.split("_")
+            )
+            or not isinstance(value, str)
+            or not _PARAM_RE.fullmatch(value)
+        ):
             raise ShriError(
                 ErrorCode.VALIDATION_FAILED,
                 f"Workflow templates cannot store sensitive field '{key}'.",
@@ -84,6 +93,23 @@ class WorkflowStore:
                 ErrorCode.VALIDATION_FAILED,
                 f"Workflow must have 1..{TaskPlan.MAX_STEPS} steps.",
             )
+        for step in steps:
+            for value in step.args_template.values():
+                if not isinstance(value, str) or value[1:-1] not in (parameters or []):
+                    raise ShriError(
+                        ErrorCode.VALIDATION_FAILED, "Use declared workflow references."
+                    )
+            for token in [step.step_id, step.tool_name, *step.depends_on, *(parameters or [])]:
+                if not re.fullmatch("[A-Za-z0-9_-]{1,64}", token):
+                    raise ShriError(ErrorCode.VALIDATION_FAILED, "Invalid workflow identifier.")
+            if step.expected_outcome and step.expected_outcome not in {
+                "verified",
+                "opened",
+                "success",
+            }:
+                raise ShriError(ErrorCode.VALIDATION_FAILED, "Choose a structured outcome.")
+            if step.recovery_rule not in {"stop", "ask", "skip"}:
+                raise ShriError(ErrorCode.VALIDATION_FAILED, "Choose a recovery rule.")
         sanitized_steps = [
             {
                 "step_id": s.step_id,
@@ -182,7 +208,8 @@ class WorkflowStore:
         now = self._clock.now().isoformat()
         with self._db.write_transaction() as conn:
             conn.execute(
-                "UPDATE workflows SET enabled = 0, invalidated_reason = ?, updated_at = ? WHERE id = ?",
+                "UPDATE workflows SET enabled = 0, invalidated_reason = ?, updated_at = ? "
+                "WHERE id = ?",
                 (reason, now, workflow_id),
             )
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 
 import keyring
@@ -61,10 +62,8 @@ class CredentialVault:
 
     def _delete_chunk_range(self, key: str, start: int, end: int) -> None:
         for idx in range(start, end):
-            try:
+            with contextlib.suppress(keyring.errors.PasswordDeleteError):
                 keyring.delete_password(self._service_name, f"{key}__chunk_{idx}")
-            except keyring.errors.PasswordDeleteError:
-                pass
 
     def set_secret(self, key: str, value: str) -> None:
         """Store a non-empty secret in the OS credential vault, chunking if large."""

@@ -40,6 +40,7 @@ class StudioBridge(QObject):
         on_window_action: Callable[[str], None],
         on_open_external: Callable[[str], bool],
         on_manage_apps: Callable[[], None] | None = None,
+        on_manage_access: Callable[[], None] | None = None,
         on_update_voice: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         on_test_mic: Callable[[], dict[str, Any]] | None = None,
         on_test_speaker: Callable[[], dict[str, Any]] | None = None,
@@ -66,6 +67,7 @@ class StudioBridge(QObject):
         self._on_window_action = on_window_action
         self._on_open_external = on_open_external
         self._on_manage_apps = on_manage_apps
+        self._on_manage_access = on_manage_access
         self._on_update_voice = on_update_voice
         self._on_test_mic = on_test_mic
         self._on_test_speaker = on_test_speaker
@@ -76,7 +78,17 @@ class StudioBridge(QObject):
         try:
             return json.dumps({"ok": True, "data": fn()})
         except Exception as exc:
-            return json.dumps({"ok": False, "error": str(exc)})
+            from pydantic import ValidationError
+
+            from shri.security.redaction import redact_sensitive_text
+
+            if isinstance(exc, ValidationError):
+                message = "Invalid settings. Check the input fields and endpoint."
+            elif isinstance(exc, ValueError):
+                message = redact_sensitive_text(str(exc))
+            else:
+                message = "Unable to complete this operation."
+            return json.dumps({"ok": False, "error": message})
 
     @Slot(result=str)
     def getSnapshot(self) -> str:
@@ -179,6 +191,16 @@ class StudioBridge(QObject):
             if self._on_manage_apps is None:
                 raise RuntimeError("Application Manager requires the desktop app.")
             self._on_manage_apps()
+            return {}
+
+        return self._safe_call(show)
+
+    @Slot(result=str)
+    def manageAccess(self) -> str:
+        def show() -> dict[str, Any]:
+            if self._on_manage_access is None:
+                raise RuntimeError("Access and models requires the desktop app.")
+            self._on_manage_access()
             return {}
 
         return self._safe_call(show)

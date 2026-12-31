@@ -48,7 +48,12 @@ class OpenBrowserUrlArgs(StrictToolArgs):
     @classmethod
     def validate_url(cls, value: str) -> str:
         parsed = urlparse(value.strip())
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or "\\" in value
+        ):
             raise ValueError("URL must be a valid http:// or https:// address")
         return value.strip()
 
@@ -192,13 +197,16 @@ def build_open_browser_url_tool(
 
     def _execute(args: StrictToolArgs) -> tuple[ActionStatus, str, str]:
         assert isinstance(args, OpenBrowserUrlArgs)
+        from shri.core.cancellation import checkpoint
+
+        checkpoint()
         ok, evidence = launcher(args.browser, args.url)
         if not ok:
             return ActionStatus.FAILED, evidence, f"Could not open {args.url}."
         return (
-            ActionStatus.VERIFIED,
+            ActionStatus.SUBMITTED if launcher is default_url_launcher else ActionStatus.VERIFIED,
             evidence,
-            f"Opened {args.url} in {args.browser} ({evidence}).",
+            f"Requested {args.url} in {args.browser} ({evidence}).",
         )
 
     return ToolSpec(
@@ -338,6 +346,8 @@ def build_media_control_tool(
         ok, evidence = controller(args.action)
         if not ok:
             return ActionStatus.FAILED, evidence, f"Media control failed ({args.action})."
+        if evidence.startswith("vk:"):
+            return ActionStatus.SUBMITTED, evidence, "Media key sent. Playback unverified."
         return ActionStatus.VERIFIED, evidence, f"Media {args.action.replace('_', ' ')} done."
 
     return ToolSpec(

@@ -111,7 +111,11 @@ class VoicePipeline:
             approval_callback=self._approval_callback,
         )
         if search:
-            self.last_search = search[1] if local_resp.kind == ResponseKind.ACTION_SUCCESS else ""
+            self.last_search = (
+                search[1]
+                if local_resp.kind in {ResponseKind.ACTION_SUCCESS, ResponseKind.ACTION_PENDING}
+                else ""
+            )
         if local_only or self._on_route_spoken is None or local_resp.handled_locally:
             return local_resp
         reply_text = self._on_route_spoken(req)

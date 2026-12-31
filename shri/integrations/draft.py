@@ -23,7 +23,8 @@ def build_prepare_draft_tool() -> ToolSpec:
     def _preview(args: StrictToolArgs) -> str:
         assert isinstance(args, PrepareDraftArgs)
         att = f" [attachment: {Path(args.attachment_path).name}]" if args.attachment_path else ""
-        return f"Prepare {args.channel} draft to {args.recipient}{att}: {args.subject or '(no subject)'}"
+        return (f"Prepare {args.channel} draft "
+         f"to {args.recipient}{att}: {args.subject or '(no subject)'}")
 
     def _execute(args: StrictToolArgs) -> tuple[ActionStatus, str, str]:
         assert isinstance(args, PrepareDraftArgs)

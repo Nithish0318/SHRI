@@ -16,10 +16,20 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
 
     ctx = create_app_context()
     app = QApplication.instance() or QApplication(sys.argv)
+    access = ctx.permission_manager.access
+    from shri.ui.setup import configure_access
+
+    if not smoke_close and not access.configured:
+        configure_access(ctx)
+
+    def refresh_apps() -> None:
+        if access.has("apps"):
+            ctx.app_index.refresh()
+
     if not smoke_close:
-        ctx.app_index.refresh()
+        refresh_apps()
         app_refresh = QTimer(app)
-        app_refresh.timeout.connect(ctx.app_index.refresh)
+        app_refresh.timeout.connect(refresh_apps)
         app_refresh.start(300000)
     tray_available = QSystemTrayIcon.isSystemTrayAvailable()
 
@@ -81,6 +91,11 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
         _refresh_window()
 
     def save_api_key(secret_name: str, value: str) -> str:
+        if secret_name == "custom_api_key":
+            provider = ctx.provider_registry.get("custom")
+            assert isinstance(provider, CustomOpenAiProvider)
+            ctx.vault.set_secret(provider.key_name(provider.endpoint), value)
+            return "Saved for this endpoint."
         ctx.vault.set_secret(secret_name, value)
         return f"Saved '{secret_name}' securely in Windows Credential Manager."
 
@@ -129,7 +144,21 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
         if callable(setter):
             setter(model_id)
 
+    def manage_access() -> None:
+        configure_access(ctx)
+        if isinstance(window, (StudioWindow, MainWindow)):
+            window._tray_available = tray_available and access.has("background")
+        refresh_apps()
+        _refresh_window()
+
     def manage_apps() -> None:
+        if not access.has("apps"):
+            from PySide6.QtWidgets import QMessageBox
+
+            QMessageBox.information(
+                window, "Applications", "Enable installed applications in Access and models."
+            )
+            return
         from shri.ui.application_manager import ApplicationManager
 
         manager = ApplicationManager(ctx.app_index, window)
@@ -227,7 +256,7 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
             controller=ctx.controller,
             request_handler=ctx.request_handler,
             on_quit_requested=do_quit,
-            tray_available=tray_available,
+            tray_available=tray_available and access.has("background"),
             provider_capabilities=caps,
             selected_provider=ctx.settings.provider,
             provider_models=provider_models,
@@ -242,6 +271,7 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
             on_get_usage_summary=get_usage_summary,
             on_toggle_mic_callback=_toggle_classic_mic,
             on_manage_apps=manage_apps,
+            on_manage_access=manage_access,
             initial_oauth_status=oauth_status_str,
         )
         w.spoken_input.connect(w._transcript.append)
@@ -299,6 +329,7 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
             on_chatgpt_signin=chatgpt_signin,
             on_chatgpt_disconnect=chatgpt_disconnect,
             on_appearance_changed=sync_floating_widget,
+            custom_label=lambda:ctx.custom_provider.display_name,
             on_custom_model_changed=_update_custom_model,
             voice_service=ctx.voice_service,
             permission_manager=ctx.permission_manager,
@@ -311,7 +342,8 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
             on_quit_requested=do_quit,
             on_fallback_classic=_fallback_to_classic,
             on_manage_apps=manage_apps,
-            tray_available=tray_available,
+            on_manage_access=manage_access,
+            tray_available=tray_available and access.has("background"),
             dist_dir=dist_dir,
         )
         window = studio_win

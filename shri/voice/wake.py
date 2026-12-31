@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 from dataclasses import dataclass
 from pathlib import Path
@@ -106,10 +107,8 @@ class OpenWakeWordDetector:
 
     def reset(self) -> None:
         if self._model is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._model.reset()
-            except Exception:
-                pass
 
     def detect(self, float_samples_16k: list[float], *, sensitivity: float) -> bool:
         if not float_samples_16k or not self._ensure_loaded():
@@ -117,9 +116,9 @@ class OpenWakeWordDetector:
         try:
             import numpy as np
 
-            pcm16 = (np.clip(np.asarray(float_samples_16k, dtype=np.float32), -1.0, 1.0) * 32767.0).astype(
-                np.int16
-            )
+            pcm16 = (
+                np.clip(np.asarray(float_samples_16k, dtype=np.float32), -1.0, 1.0) * 32767.0
+            ).astype(np.int16)
             scores = self._model.predict(pcm16)
             if not isinstance(scores, dict) or not scores:
                 return False

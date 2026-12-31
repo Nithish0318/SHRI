@@ -263,7 +263,7 @@ def test_chatgpt_exchange_refresh_and_disconnect(monkeypatch: object) -> None:
         code="c1", redirect_uri="http://127.0.0.1:9999/callback", pkce=pkce
     )
     assert ok is False
-    assert "oauth_http_400:invalid_grant (code expired)" == msg
+    assert msg == "oauth_http_400:invalid_grant (code expired)"
     assert seen_bodies[0]["resource"] == ["https://api.openai.com/v1"]
 
     # 2. Successful exchange + refresh + disconnect clears both token and client_id

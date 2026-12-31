@@ -59,7 +59,8 @@ def test_metadata_female_voice_selection_never_blindly_picks_male() -> None:
     assert selected.name == "Microsoft Zira Desktop"
     assert selected.is_female is True
 
-    # Even for Tamil when only a male Tamil voice exists, female_only picks female Zira (not male Valluvar)
+    # Even for Tamil when only a male Tamil voice exists, female_only picks female Zira (not
+    # male Valluvar)
     selected_ta, err_ta = select_female_voice(voices, preferred_language="Tamil")
     assert err_ta is None
     assert selected_ta is not None
@@ -78,9 +79,7 @@ def test_metadata_female_voice_selection_never_blindly_picks_male() -> None:
             source="sapi",
         ),
     ]
-    selected_ta_f, err_ta_f = select_female_voice(
-        voices_with_ta_female, preferred_language="Tamil"
-    )
+    selected_ta_f, err_ta_f = select_female_voice(voices_with_ta_female, preferred_language="Tamil")
     assert err_ta_f is None
     assert selected_ta_f is not None
     assert selected_ta_f.name == "Microsoft Ananya"

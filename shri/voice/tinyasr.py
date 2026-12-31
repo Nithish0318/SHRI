@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import json
 import os
@@ -130,7 +131,10 @@ class TinyAsrRecognizer:
         if not vad_path.exists():
             return False, f"Silero VAD model not found at {vad_path}. Run scripts/setup_voice.ps1."
         if not (model_dir / self.EN_MODEL).exists() and not (model_dir / self.TA_MODEL).exists():
-            return False, f"No TinyASR .tzf models found in {model_dir}. Run scripts/setup_voice.ps1."
+            return (
+                False,
+                f"No TinyASR .tzf models found in {model_dir}. Run scripts/setup_voice.ps1.",
+            )
         return True, "ready"
 
     def _ensure_loaded_locked(self) -> bool:
@@ -205,7 +209,9 @@ class TinyAsrRecognizer:
                         lib.tinyasr_set_threads(ptr, self._threads)
                         loaded[code] = ctypes.c_void_p(ptr)
             if not loaded:
-                self._last_error = f"Failed to load TinyASR model: {err_buf.value.decode('utf-8', 'replace')}"
+                self._last_error = (
+                    f"Failed to load TinyASR model: {err_buf.value.decode('utf-8', 'replace')}"
+                )
                 return False
 
             lid_path = model_dir / self.LID_MODEL
@@ -279,10 +285,8 @@ class TinyAsrRecognizer:
 
     def _close_session_locked(self) -> None:
         if self._session is not None and self._lib is not None:
-            try:
+            with contextlib.suppress(Exception):
                 self._lib.tinyasr_session_free(self._session)
-            except Exception:
-                pass
         self._session = None
 
     @staticmethod
@@ -351,7 +355,8 @@ class TinyAsrRecognizer:
                 self._utterance_start = time.monotonic()
             self._utterance_buffer.extend(float_samples_16k)
             if self._session is None:
-                # For Tanglish, buffer ~0.6s first so tinylid can pick en vs ta; otherwise start immediately.
+                # For Tanglish, buffer ~0.6s first so tinylid can pick en vs ta; otherwise
+                # start immediately.
                 if self._language == "Tanglish" and len(self._utterance_buffer) < 9600:
                     return []
                 code = self._pick_lang_code_locked(self._utterance_buffer)
@@ -375,7 +380,10 @@ class TinyAsrRecognizer:
                 code = self._pick_lang_code_locked(self._utterance_buffer)
                 if self._ensure_session_locked(code):
                     arr = (ctypes.c_float * len(self._utterance_buffer))(*self._utterance_buffer)
-                    raw = self._lib.tinyasr_session_push(self._session, arr, len(self._utterance_buffer))  # type: ignore[union-attr]
+                    assert self._lib is not None
+                    raw = self._lib.tinyasr_session_push(
+                        self._session, arr, len(self._utterance_buffer)
+                    )
                     events.extend(self._parse_events_locked(raw))
 
             if self._session is not None and self._lib is not None:
@@ -415,15 +423,11 @@ class TinyAsrRecognizer:
             self._close_session_locked()
             if self._lib is not None:
                 for ptr in self._models.values():
-                    try:
+                    with contextlib.suppress(Exception):
                         self._lib.tinyasr_free(ptr)
-                    except Exception:
-                        pass
                 if self._lid_model is not None:
-                    try:
+                    with contextlib.suppress(Exception):
                         self._lib.tinylid_free(self._lid_model)
-                    except Exception:
-                        pass
             self._models.clear()
             self._lid_model = None
             self._lib = None

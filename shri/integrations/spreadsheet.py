@@ -158,7 +158,8 @@ def analyze_spreadsheet(
     sheet_name: str | None = None,
     output_copy_path: Path | None = None,
 ) -> SpreadsheetSummary:
-    """Read a local spreadsheet, compute independent column totals, and optionally write a summary copy."""
+    """Read a local spreadsheet, compute independent column totals, and optionally write a
+    summary copy."""
     if not source_path.exists():
         raise FileNotFoundError(f"Spreadsheet not found: {source_path}")
     if output_copy_path is not None and output_copy_path.resolve() == source_path.resolve():

@@ -112,6 +112,14 @@ class Settings(BaseModel):
         if not clean:
             return ""
         parsed = urlparse(clean)
+        if (
+            parsed.username is not None
+            or parsed.query
+            or parsed.fragment
+            or "\\" in clean
+            or any(c.isspace() for c in clean)
+        ):
+            raise ValueError("Use an endpoint without credentials, parameters or fragments")
         scheme = parsed.scheme.lower()
         host = (parsed.hostname or "").lower()
         if not host:

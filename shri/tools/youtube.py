@@ -7,6 +7,7 @@ from urllib.parse import quote_plus
 
 from pydantic import Field
 
+from shri.core.cancellation import checkpoint
 from shri.core.models import ActionStatus
 from shri.security.policy import RiskLevel
 from shri.tools.registry import StrictToolArgs, ToolSpec
@@ -99,6 +100,7 @@ class YouTube:
             page = self.page
             self.video_id = ""
             base = self.base_url.rstrip("/")
+            checkpoint()
             page.goto(
                 f"{base}/results?search_query=" + quote_plus(args.query),
                 wait_until="domcontentloaded",
@@ -112,6 +114,7 @@ class YouTube:
             )
             video, title = select_video(args.query, results[:1] if args.first else results)
             # Use a user gesture on the matching result so normal autoplay policy applies.
+            checkpoint()
             page.locator(
                 f'ytd-video-renderer a#video-title[href^="/watch?v={video}"]'
             ).first.click()
@@ -130,6 +133,7 @@ class YouTube:
                     "#movie_player .ytp-ad-skip-button:visible"
                 ).first
                 if skip.is_visible():
+                    checkpoint()
                     skip.click(timeout=1500)
                 page.wait_for_timeout(500)
             button = page.locator(".ytp-play-button")
@@ -139,6 +143,7 @@ class YouTube:
                 )
                 and button.is_visible()
             ):
+                checkpoint()
                 button.click(timeout=1500)
             if self.active() and self._control("play", 15000)[0]:
                 return ActionStatus.VERIFIED, video, "Playing on YouTube: " + title
@@ -170,6 +175,7 @@ class YouTube:
                 "()=>document.querySelector('#movie_player video.html5-main-video')",
                 timeout=2000,
             )
+            checkpoint()
             start = self.page.evaluate(
                 """pause=>{const v=document.querySelector('#movie_player video.html5-main-video');
                 if(pause)v.pause();else v.play().catch(()=>{});return v.currentTime}""",
@@ -192,6 +198,7 @@ class YouTube:
             return default_win32_volume_control(action, level)
         if action == "set" and level is None:
             return False, "missing level"
+        checkpoint()
         ok = self.page.evaluate(
             """([a,n])=>{const v=document.querySelector('#movie_player video.html5-main-video');
             if(a==='mute'||a==='unmute'){v.muted=a==='mute';return v.muted===(a==='mute')}

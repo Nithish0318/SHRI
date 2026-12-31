@@ -13,6 +13,7 @@ from typing import Literal
 from pydantic import Field
 
 from shri.core.apps import Application, key
+from shri.core.cancellation import checkpoint
 from shri.core.models import ActionStatus
 from shri.security.policy import RiskLevel
 from shri.tools.app_discovery import executable, local_path
@@ -58,13 +59,16 @@ def focus(hwnd: int) -> bool:
     import win32gui
 
     if win32gui.IsIconic(hwnd):
+        checkpoint()
         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
     with suppress(Exception):
+        checkpoint()
         win32gui.SetForegroundWindow(hwnd)
     if win32gui.GetForegroundWindow() != hwnd:
         with suppress(Exception):
             from pywinauto import Desktop
 
+            checkpoint()
             Desktop(backend="win32").window(handle=hwnd).set_focus()
     return bool(win32gui.GetForegroundWindow() == hwnd)
 
@@ -85,6 +89,7 @@ def launch(app: Application) -> Outcome:
             )
     if app.packaged:
         # Shell namespace ID originates solely from AppsFolder, never user-supplied arguments.
+        checkpoint()
         os.startfile("shell:AppsFolder\\" + app.target)
     else:
         exe = executable(app.target)
@@ -94,9 +99,11 @@ def launch(app: Application) -> Outcome:
                 "missing",
                 "Application changed. Refresh Application Manager.",
             )
+        checkpoint()
         subprocess.Popen([str(exe)], shell=False, cwd=str(exe.parent))
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
+        checkpoint()
         for hwnd, title, path in windows():
             if (
                 (
@@ -145,13 +152,16 @@ def window_action(title: str, action: str, app: Application | None = None) -> Ou
     if action == "focus":
         ok = focus(hwnd)
     elif action == "restore":
+        checkpoint()
         win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
         ok = not bool(win32gui.IsIconic(hwnd))
     elif action == "close":
+        checkpoint()
         Desktop(backend="win32").window(handle=hwnd).close()
         ok = not win32gui.IsWindow(hwnd)
     else:
         style = win32con.SW_MINIMIZE if action == "minimize" else win32con.SW_MAXIMIZE
+        checkpoint()
         win32gui.ShowWindow(hwnd, style)
         ok = (
             bool(win32gui.IsIconic(hwnd))
@@ -202,6 +212,7 @@ def desktop_action(args: StrictToolArgs) -> Outcome:
                 "not_directory",
                 "Choose an accessible local folder or drive.",
             )
+        checkpoint()
         os.startfile(str(folder), "explore")
         return ActionStatus.SUBMITTED, "explore", "Opening " + str(folder)
     # Focus only. No Invoke, keyboard injection, value mutation, or external submission.
@@ -308,7 +319,7 @@ def _default_ui_inspect(title_substring: str, limit: int) -> Outcome:
         with suppress(Exception):
             name = (ctrl.element_info.name or "").strip()
             ctype = (ctrl.element_info.control_type or "").strip()
-            if name and ctrl.is_visible():
+            if name and ctrl.is_visible() and not ctrl.element_info.element.CurrentIsPassword:
                 rect = ctrl.rectangle()
                 cx = int((rect.left + rect.right) / 2) - w_left
                 cy = int((rect.top + rect.bottom) / 2) - w_top
@@ -351,9 +362,8 @@ def _default_ui_invoke(title_substring: str, control_name: str, control_type: st
                 name.casefold() == control_name.casefold()
                 and ctrl.is_visible()
                 and ctrl.is_enabled()
-            ):
-                if not control_type or ctype.casefold() == control_type.casefold():
-                    found.append(ctrl)
+            ) and (not control_type or ctype.casefold() == control_type.casefold()):
+                found.append(ctrl)
     if not found:
         for ctrl in window.descendants():
             with suppress(Exception):
@@ -363,9 +373,8 @@ def _default_ui_invoke(title_substring: str, control_name: str, control_type: st
                     control_name.casefold() in name.casefold()
                     and ctrl.is_visible()
                     and ctrl.is_enabled()
-                ):
-                    if not control_type or ctype.casefold() == control_type.casefold():
-                        found.append(ctrl)
+                ) and (not control_type or ctype.casefold() == control_type.casefold()):
+                    found.append(ctrl)
     if len(found) != 1:
         return (
             ActionStatus.FAILED,
@@ -373,17 +382,13 @@ def _default_ui_invoke(title_substring: str, control_name: str, control_type: st
             f"Could not uniquely resolve control '{control_name}'.",
         )
     target_ctrl = found[0]
-    with suppress(Exception):
-        target_ctrl.invoke()
-        return ActionStatus.VERIFIED, "uia_invoke", f"Invoked '{control_name}'."
-    with suppress(Exception):
-        target_ctrl.toggle()
-        return ActionStatus.VERIFIED, "uia_toggle", f"Toggled '{control_name}'."
-    if focus(matches[0][0]):
-        with suppress(Exception):
-            target_ctrl.click_input()
-            return ActionStatus.VERIFIED, "uia_mouse_click", f"Clicked '{control_name}'."
-    return ActionStatus.FAILED, "invoke_failed", f"Control '{control_name}' did not respond."
+    checkpoint()
+    target_ctrl.invoke()
+    return (
+        ActionStatus.SUBMITTED,
+        "uia_dispatch",
+        "Control invoked. Verify the result in the application.",
+    )
 
 
 def _default_send_text_chunk(chunk: str) -> bool:
@@ -391,16 +396,8 @@ def _default_send_text_chunk(chunk: str) -> bool:
         from pywinauto.keyboard import send_keys
 
         # Escape pywinauto special characters so literal text is typed safely.
-        escaped = (
-            chunk.replace("{", "{{}")
-            .replace("}", "{}}")
-            .replace("+", "{+}")
-            .replace("^", "{^}")
-            .replace("%", "{%}")
-            .replace("~", "{~}")
-            .replace("(", "{(}")
-            .replace(")", "{)}")
-        )
+        escaped = "".join("{" + ch + "}" if ch in "{}+^%~()" else ch for ch in chunk)
+        checkpoint()
         send_keys(escaped, with_spaces=True, pause=0.0)
         return True
     except Exception:
@@ -492,6 +489,27 @@ def build_ui_type_tool(
         expected_hwnd = args.expected_hwnd if args.expected_hwnd is not None else hwnd
         typed_chars = 0
         text = args.text
+        if chunk_sender is None:
+            from pywinauto import Desktop
+
+            root = Desktop(backend="uia").window(handle=hwnd)
+            fields = [
+                c
+                for c in root.descendants()
+                if c.element_info.control_type in {"Edit", "Document"} and c.has_keyboard_focus()
+            ]
+            if (
+                not text.isprintable()
+                or len(fields) != 1
+                or fields[0].element_info.element.CurrentIsPassword
+                or args.control_name
+                and fields[0].element_info.name.casefold() != args.control_name.casefold()
+            ):
+                return (
+                    ActionStatus.DENIED,
+                    "unverified_field",
+                    "Focus a non-sensitive editable field.",
+                )
         for i in range(0, len(text), max(1, chunk_size)):
             cur_hwnd, cur_title, cur_proc = check_fg()
             if (
@@ -505,9 +523,29 @@ def build_ui_type_tool(
                     f"Input aborted after {typed_chars} chars: foreground window changed.",
                 )
             chunk = text[i : i + max(1, chunk_size)]
+            checkpoint()
             if not send_chunk(chunk):
                 return ActionStatus.FAILED, "type_failed", "Failed to send text to control."
             typed_chars += len(chunk)
+        if chunk_sender is None:
+            from pywinauto import Desktop
+
+            time.sleep(0.08)
+            with suppress(Exception):
+                focused = [
+                    c
+                    for c in Desktop(backend="uia").window(handle=hwnd).descendants()
+                    if c.element_info.control_type in {"Edit", "Document"}
+                    and c.has_keyboard_focus()
+                    and not c.element_info.element.CurrentIsPassword
+                ]
+                if len(focused) == 1 and text in focused[0].iface_value.CurrentValue:
+                    return (
+                        ActionStatus.VERIFIED,
+                        "uia_readback",
+                        "Verified text in the focused field.",
+                    )
+            return ActionStatus.SUBMITTED, "typed", "Input sent. Check the field."
         return ActionStatus.VERIFIED, f"typed={typed_chars}", f"Typed {typed_chars} chars."
 
     return ToolSpec(
@@ -580,7 +618,9 @@ _SAFE_KEY_MAP: dict[str, str] = {
 }
 
 
-def _default_window_bounds_and_focus(title_substring: str) -> tuple[int, str, str, tuple[int, int, int, int]] | None:
+def _default_window_bounds_and_focus(
+    title_substring: str,
+) -> tuple[int, str, str, tuple[int, int, int, int]] | None:
     import win32gui
 
     matches = [w for w in windows() if title_substring.casefold() in w[1].casefold()]
@@ -590,7 +630,12 @@ def _default_window_bounds_and_focus(title_substring: str) -> tuple[int, str, st
     if not focus(hwnd):
         return None
     left, top, right, bottom = win32gui.GetWindowRect(hwnd)
-    return hwnd, title, Path(exe_path).name.lower(), (left, top, max(1, right - left), max(1, bottom - top))
+    return (
+        hwnd,
+        title,
+        Path(exe_path).name.lower(),
+        (left, top, max(1, right - left), max(1, bottom - top)),
+    )
 
 
 def _default_mouse_click(abs_x: int, abs_y: int, button: str) -> bool:
@@ -598,10 +643,13 @@ def _default_mouse_click(abs_x: int, abs_y: int, button: str) -> bool:
         from pywinauto import mouse
 
         if button == "double":
+            checkpoint()
             mouse.double_click(button="left", coords=(abs_x, abs_y))
         elif button == "right":
+            checkpoint()
             mouse.right_click(coords=(abs_x, abs_y))
         else:
+            checkpoint()
             mouse.click(button="left", coords=(abs_x, abs_y))
         return True
     except Exception:
@@ -612,6 +660,7 @@ def _default_mouse_scroll(abs_x: int, abs_y: int, wheel_dist: int) -> bool:
     try:
         from pywinauto import mouse
 
+        checkpoint()
         mouse.scroll(coords=(abs_x, abs_y), wheel_dist=wheel_dist)
         return True
     except Exception:
@@ -622,6 +671,7 @@ def _default_send_hotkey(seq: str) -> bool:
     try:
         from pywinauto.keyboard import send_keys
 
+        checkpoint()
         send_keys(seq, with_spaces=True, pause=0.02)
         return True
     except Exception:
@@ -675,7 +725,11 @@ def build_ui_click_tool(
             rel_x, rel_y = found_xy
 
         if rel_x is None or rel_y is None:
-            return ActionStatus.FAILED, "missing_coords", "Provide text_query or (x, y) coordinates."
+            return (
+                ActionStatus.FAILED,
+                "missing_coords",
+                "Provide text_query or (x, y) coordinates.",
+            )
         if not (0 <= rel_x < w_width and 0 <= rel_y < w_height):
             return (
                 ActionStatus.FAILED,
@@ -691,14 +745,19 @@ def build_ui_click_tool(
                 "Click aborted: foreground window changed.",
             )
 
+        checkpoint()
         if not do_click(w_left + rel_x, w_top + rel_y, args.button):
             return ActionStatus.FAILED, "click_failed", "Mouse click failed."
+        if clicker is None:
+            return ActionStatus.SUBMITTED, "click_sent", "Click sent. Check the window."
         label = args.text_query or f"({rel_x},{rel_y})"
         return ActionStatus.VERIFIED, f"clicked:{rel_x},{rel_y}", f"Clicked {label}."
 
     return ToolSpec(
         name="ui_click",
-        description="Click a text label (via OCR) or window-relative (x,y) inside a verified window.",
+        description=(
+            "Click a text label (via OCR) or window-relative (x,y) inside a verified window."
+        ),
         args_model=UiClickArgs,
         risk=RiskLevel.MEDIUM_RISK,
         category="ui_automation",
@@ -745,19 +804,26 @@ def build_ui_key_tool(
                 "foreground_mismatch",
                 f"Key aborted: active window '{title}' does not match '{args.title_substring}'.",
             )
+        checkpoint()
         if not send_key(seq):
             return ActionStatus.FAILED, "key_failed", f"Failed to send '{args.keys}'."
+        if key_sender is None:
+            return ActionStatus.SUBMITTED, "key_sent", "Key sent. Check the active window."
         return ActionStatus.VERIFIED, f"key:{norm}", f"Pressed '{args.keys}'."
 
     return ToolSpec(
         name="ui_key",
-        description="Press a safe key or shortcut (enter, tab, escape, ctrl+f, ctrl+l) in a window.",
+        description=(
+            "Press a safe key or shortcut (enter, tab, escape, ctrl+f, ctrl+l) in a window."
+        ),
         args_model=UiKeyArgs,
         risk=RiskLevel.MEDIUM_RISK,
         category="ui_automation",
         timeout_seconds=8.0,
         preview=lambda a: (
-            f"Press '{a.keys}' in '{a.title_substring}'" if isinstance(a, UiKeyArgs) else "Press key"
+            f"Press '{a.keys}' in '{a.title_substring}'"
+            if isinstance(a, UiKeyArgs)
+            else "Press key"
         ),
         execute=_execute,
     )
@@ -787,9 +853,41 @@ def build_ui_scroll_tool(
         wheel = args.clicks if args.direction == "up" else -args.clicks
         cx = w_left + w_width // 2
         cy = w_top + w_height // 2
+
+        def position() -> tuple[int, ...]:
+            from pywinauto import Desktop
+
+            with suppress(Exception):
+                root = Desktop(backend="uia").window(handle=_hwnd)
+                with suppress(Exception):
+                    bars = tuple(
+                        int(c.iface_range_value.CurrentValue)
+                        for c in root.descendants(control_type="ScrollBar")
+                        if c.is_visible()
+                    )
+                    if bars:
+                        return bars
+                return tuple(
+                    int(c.rectangle().top) for c in root.descendants(control_type="ListItem")[:5]
+                )
+            return ()
+
+        before = position() if scroller is None else ()
+        if scroller is None and default_foreground_info()[0] != _hwnd:
+            return ActionStatus.FAILED, "focus_changed", "Window focus changed."
+        checkpoint()
         if not do_scroll(cx, cy, wheel):
             return ActionStatus.FAILED, "scroll_failed", "Mouse scroll failed."
-        return ActionStatus.VERIFIED, f"scroll:{args.direction}:{args.clicks}", f"Scrolled {args.direction}."
+        if scroller is None:
+            time.sleep(0.12)
+            after = position()
+            if not before or not after or before == after:
+                return ActionStatus.SUBMITTED, "scroll_sent", "Scroll sent. Check the window."
+        return (
+            ActionStatus.VERIFIED,
+            f"scroll:{args.direction}:{args.clicks}",
+            f"Scrolled {args.direction}.",
+        )
 
     return ToolSpec(
         name="ui_scroll",

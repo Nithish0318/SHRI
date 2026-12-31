@@ -180,6 +180,9 @@ class TallyClient:
             return False, "Tally integration is disabled in Settings."
         xml_req = build_export_request_xml("List of Companies")
         try:
+            from shri.core.cancellation import checkpoint
+
+            checkpoint()
             raw = self.transport.post_xml(self.endpoint, xml_req)
             root = self._parse_xml(raw)
         except (TimeoutError, ValueError) as exc:
@@ -305,12 +308,16 @@ class TallyClient:
         self.recorded_operations[op_id] = draft.ledger_name
         xml_req = build_create_ledger_xml(draft, operation_id=op_id)
         try:
+            from shri.core.cancellation import checkpoint
+
+            checkpoint()
             raw = self.transport.post_xml(self.endpoint, xml_req)
         except TimeoutError:
             return (
                 ActionStatus.UNKNOWN,
                 f"timeout_after_submit:{op_id}",
-                f"Submission timed out (op={op_id}). Reconcile ledger '{draft.ledger_name}' before retrying.",
+                f"Submission timed out (op={op_id}). "
+                f"Reconcile ledger '{draft.ledger_name}' before retrying.",
             )
 
         try:
@@ -337,7 +344,8 @@ class TallyClient:
         return (
             ActionStatus.VERIFIED,
             f"created:{op_id}:{readback['name']}",
-            f"Verified ledger '{readback['name']}' in '{draft.company_name}' ({readback['group']}).",
+            f"Verified ledger '{readback['name']}' in '{draft.company_name}' "
+            f"({readback['group']}).",
         )
 
 

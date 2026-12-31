@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from shri.core.cancellation import CancellationToken
 from shri.core.ports import Clock, SystemClock
+from shri.security.access import Access
 from shri.security.approvals import ApprovalBroker, ApprovalTicket
 from shri.security.policy import (
     PermissionDecision,
@@ -107,9 +108,7 @@ class PermissionStore:
                     "decision": g.decision.value,
                     "granted_at": g.granted_at,
                 }
-                for g in sorted(
-                    self._grants.values(), key=lambda x: (x.tool_id, x.scope_key)
-                )
+                for g in sorted(self._grants.values(), key=lambda x: (x.tool_id, x.scope_key))
             ],
         }
         tmp = self._path.with_suffix(".tmp")
@@ -171,6 +170,7 @@ class PermissionManager:
         clock: Clock | None = None,
     ) -> None:
         self._clock = clock or SystemClock()
+        self.access = Access()
         self._policies = policy_registry or create_default_policy_registry()
         self._broker = broker or ApprovalBroker(clock=self._clock)
         self._store = store or PermissionStore()
@@ -232,9 +232,42 @@ class PermissionManager:
                 reason="blocked_policy",
             )
 
+        if not self.access.allows(tool_id, arguments):
+            return AuthorizationOutcome(
+                allowed=False,
+                decision=PermissionDecision.DENY,
+                evaluation=evaluation,
+                reason="permission_required_in_settings",
+            )
+        if self.access.configured and (
+            tool_id
+            in {
+                "ui_click",
+                "ui_invoke",
+                "ui_type",
+                "ui_key",
+                "external_share",
+            }
+            or tool_id == "window_control"
+            and arguments.get("action") == "close"
+            or tool_id == "spreadsheet_analyze"
+            and arguments.get("output_copy_path")
+        ):
+            evaluation = replace(evaluation, risk=RiskLevel.HIGH_RISK)
+        if self.access.configured and tool_id in {"navigate", "ui_scroll", "ui_inspect"}:
+            target_name = str(
+                arguments.get("target") or arguments.get("title_substring") or ""
+            ).casefold()
+            label = str(arguments.get("label", "")).casefold()
+            evaluation = replace(evaluation, scope_key=f"{tool_id}:{target_name}:{label}")
         # Requirement 7: Only auto-execute low-risk actions originating from explicit user requests.
         is_trusted_explicit = explicit_user_request and norm_source in TRUSTED_USER_ORIGINS
-        if evaluation.risk == RiskLevel.LOW_RISK and is_trusted_explicit:
+        if is_trusted_explicit and (
+            evaluation.risk == RiskLevel.LOW_RISK
+            or (
+                evaluation.risk == RiskLevel.MEDIUM_RISK and self.access.routine(tool_id, arguments)
+            )
+        ):
             return AuthorizationOutcome(
                 allowed=True,
                 decision=PermissionDecision.ALLOW_ONCE,

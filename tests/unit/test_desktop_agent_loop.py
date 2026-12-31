@@ -62,7 +62,12 @@ def test_find_ocr_target_matching() -> None:
 def test_ui_click_ocr_bounds_and_foreground_guard() -> None:
     clicks: list[tuple[int, int, str]] = []
     tool = build_ui_click_tool(
-        window_resolver=lambda _t: (500, "Inbox - Gmail - Google Chrome", "chrome.exe", (100, 50, 1200, 800)),
+        window_resolver=lambda _t: (
+            500,
+            "Inbox - Gmail - Google Chrome",
+            "chrome.exe",
+            (100, 50, 1200, 800),
+        ),
         ocr_finder=lambda _hwnd, q: (250, 90) if "search" in q.lower() else None,
         clicker=lambda x, y, btn: clicks.append((x, y, btn)) or True,
         foreground_checker=lambda: (500, "Inbox - Gmail - Google Chrome", "chrome.exe"),
@@ -104,7 +109,9 @@ def test_ui_key_and_scroll_guards() -> None:
         window_resolver=lambda _t: (500, "Chrome", "chrome.exe", (100, 100, 800, 600)),
         scroller=lambda x, y, dist: scrolled.append((x, y, dist)) or True,
     )
-    st_sc, _, _ = scroll_tool.execute(UiScrollArgs(title_substring="Chrome", direction="down", clicks=4))
+    st_sc, _, _ = scroll_tool.execute(
+        UiScrollArgs(title_substring="Chrome", direction="down", clicks=4)
+    )
     assert st_sc == ActionStatus.VERIFIED and scrolled == [(500, 400, -4)]
 
 
@@ -136,7 +143,9 @@ async def test_multi_step_gmail_filter_agent_loop(tmp_path: Path) -> None:
             }
         else:
             return "application/json", [
-                json.dumps({"choices": [{"message": {"content": "Filtered today's emails in Gmail."}}]})
+                json.dumps(
+                    {"choices": [{"message": {"content": "Filtered today's emails in Gmail."}}]}
+                )
             ]
         return "application/json", [
             json.dumps({"choices": [{"message": {"tool_calls": [{"function": tc}]}}]})
@@ -148,6 +157,7 @@ async def test_multi_step_gmail_filter_agent_loop(tmp_path: Path) -> None:
         model_name="agent-model",
         transport=fake_agent_transport,
     )
+    prov._checks[prov.identity] = ["tools", "stream"]
     providers = ProviderRegistry()
     providers.register(prov)
 
@@ -164,7 +174,12 @@ async def test_multi_step_gmail_filter_agent_loop(tmp_path: Path) -> None:
     )
     reg.register(
         build_ui_click_tool(
-            window_resolver=lambda _t: (500, "Gmail - Google Chrome", "chrome.exe", (0, 0, 1280, 800)),
+            window_resolver=lambda _t: (
+                500,
+                "Gmail - Google Chrome",
+                "chrome.exe",
+                (0, 0, 1280, 800),
+            ),
             ocr_finder=lambda _h, _q: (300, 80),
             clicker=lambda x, y, _b: actions_log.append(f"click:{x},{y}") or True,
             foreground_checker=lambda: (500, "Gmail - Google Chrome", "chrome.exe"),
@@ -210,5 +225,5 @@ async def test_multi_step_gmail_filter_agent_loop(tmp_path: Path) -> None:
     )
 
     assert actions_log == ["inspect", "click:300,80", "type:newer_than:1d", "key:{ENTER}"]
-    assert "Filtered today's emails in Gmail." in reply.reply_text
+    assert reply.reply_text == "Pressed 'enter'."  # No evidence Gmail applied the filter.
     exe.shutdown()

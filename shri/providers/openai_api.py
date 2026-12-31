@@ -109,17 +109,25 @@ class OpenAiApiProvider:
 
         api_key = self._vault.get_secret(self.SECRET_KEY)
         try:
-            client = OpenAI(api_key=api_key)
+            import base64
+            from typing import Any
+            content:Any=request.context_text
+            if request.approved_image:
+                encoded=base64.b64encode(request.approved_image).decode()
+                mime="png" if request.approved_image.startswith(b"\x89PNG") else "jpeg"
+                content=[{"role":"user","content":[{"type":"input_text","text":request.context_text},
+                    {"type":"input_image","image_url":f"data:image/{mime};base64,{encoded}"}]}]
+            client = OpenAI(api_key=api_key, timeout=30,max_retries=0)
             if request.allowed_tool_names:
                 resp = client.responses.create(
                     model=self._model_id,
-                    input=request.context_text,
+                    input=content,
                     tools=functions(request.allowed_tool_names),
                 )
             else:
                 resp = client.responses.create(
                     model=self._model_id,
-                    input=request.context_text,
+                    input=content,
                 )
             text = resp.output_text or ""
             for item in getattr(resp, "output", None) or []:

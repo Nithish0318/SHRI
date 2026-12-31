@@ -114,9 +114,15 @@ class GeminiApiProvider:
                     for f in chat_functions(request.allowed_tool_names)
                 ]
                 config = {"tools": [{"function_declarations": decls}]}
+            from typing import Any
+            contents:Any=request.context_text
+            if request.approved_image:
+                from google.genai.types import Part
+                mime="image/png" if request.approved_image.startswith(b"\x89PNG") else "image/jpeg"
+                contents=[request.context_text,Part.from_bytes(data=request.approved_image,mime_type=mime)]
             response = client.models.generate_content(
                 model=self._model_id,
-                contents=request.context_text,
+                contents=contents,
                 config=config,  # type: ignore[arg-type]
             )
             text = response.text or ""

@@ -6,14 +6,11 @@ import json
 from pathlib import Path
 
 import pytest
-
 from shri.config.settings import Settings, SettingsStore
 from shri.core.cancellation import CancellationToken
-from shri.core.errors import ErrorCode
 from shri.core.events import EventBus
 from shri.core.models import (
     ProviderCompletedEvent,
-    ProviderFailedEvent,
     ProviderRequest,
     TextDeltaEvent,
 )
@@ -135,7 +132,10 @@ async def test_custom_provider_sse_streaming_and_optional_key() -> None:
 
 async def test_custom_provider_json_fallback_and_remote_paid_gate() -> None:
     vault = _InMemoryVault()
-    vault.set_secret("custom_api_key", "sk-custom-test")
+    vault.set_secret(
+        CustomOpenAiProvider.key_name("https://api.groq.com/openai/v1/chat/completions"),
+        "sk-custom-test",
+    )
     seen_headers: list[dict[str, str]] = []
 
     def fake_json_transport(
@@ -199,7 +199,7 @@ def test_presenter_custom_model_configuration(tmp_path: Path) -> None:
         provider_capabilities=[],
         provider_models={},
         selected_models={},
-        on_save_api_key=lambda k, v: (saved_keys.append((k, v)) or "Saved"),
+        on_save_api_key=lambda k, v: saved_keys.append((k, v)) or "Saved",
         on_custom_model_changed=lambda u, m: configured.append((u, m)),
     )
 
@@ -235,12 +235,16 @@ async def test_custom_provider_tool_calling_and_router_execution(tmp_path: Path)
         seen_payloads.append(payload)
         if len(seen_payloads) > 1:
             return "text/event-stream", [
-                "data: {\"choices\":[{\"delta\":{\"content\":\"Invoked 'Continue Education Mode'.\"}}]}",
+                'data: {"choices":[{"delta":{"content":"Invoked \'Continue Education Mode\'."}}]}',
                 "data: [DONE]",
             ]
         lines = [
-            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"ui_invoke","arguments":"{\\"title_substring\\": \\"TallyPrime\\","}}]}}]}',
-            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":" \\"control_name\\": \\"Continue Education Mode\\"}"}}]}}]}',
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,'
+            '"function":{"name":"ui_invoke","arguments":"{\\"title_substring\\": '
+            '\\"TallyPrime\\","}}]}}]}',
+            'data: {"choices":[{"delta":{"tool_calls":[{"index":0,'
+            '"function":{"arguments":" \\"control_name\\": \\"Continue Education '
+            'Mode\\"}"}}]}}]}',
             "data: [DONE]",
         ]
         return "text/event-stream", lines
@@ -253,6 +257,7 @@ async def test_custom_provider_tool_calling_and_router_execution(tmp_path: Path)
         transport=fake_sse_tool_transport,
     )
     providers = ProviderRegistry()
+    custom_prov._checks[custom_prov.identity] = ["tools"]
     providers.register(custom_prov)
 
     reg = ToolRegistry()
@@ -291,7 +296,7 @@ async def test_custom_provider_tool_calling_and_router_execution(tmp_path: Path)
         ),
         selected_provider_id="custom",
         paid_api_enabled=False,
-        approval_callback=lambda t: (approvals_seen.append(t) or True),
+        approval_callback=lambda t: approvals_seen.append(t) or True,
     )
 
     assert "tools" in seen_payloads[0]

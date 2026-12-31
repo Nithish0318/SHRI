@@ -77,13 +77,10 @@ def select_female_voice(
     req = (requested_voice or "").strip().lower()
     if req:
         for v in voices:
-            if (
-                req == v.id.lower()
-                or req == v.name.lower()
-                or req in v.description.lower()
-            ):
+            if req == v.id.lower() or req == v.name.lower() or req in v.description.lower():
                 if female_only and not v.is_female:
-                    # Reject male override when female_only is enforced; fall through to female auto-select
+                    # Reject male override when female_only is enforced; fall through to female
+                    # auto-select
                     break
                 return v, None
 
@@ -99,8 +96,10 @@ def select_female_voice(
         lang_code = v.language_code.lower()
         lang_name = v.language_name.lower()
         if want_tamil:
-            lang_match = 2 if (lang_code.startswith("ta") or "tamil" in lang_name) else (
-                1 if (lang_code.startswith("en") or "english" in lang_name) else 0
+            lang_match = (
+                2
+                if (lang_code.startswith("ta") or "tamil" in lang_name)
+                else (1 if (lang_code.startswith("en") or "english" in lang_name) else 0)
             )
         else:
             lang_match = 2 if (lang_code.startswith("en") or "english" in lang_name) else 0

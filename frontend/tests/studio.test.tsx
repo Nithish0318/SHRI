@@ -8,7 +8,14 @@ import { Composer } from "../src/shell/Composer";
 import { HeroStage } from "../src/shell/HeroStage";
 
 describe("SHRI Studio UI", () => {
+  it("blocks commands without a desktop handshake", () => {
+    window.history.replaceState({}, "", "/");
+    render(<App />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Connecting");
+    expect(screen.queryByLabelText("Send message")).toBeNull();
+  });
   it("renders default Digital Soul greeting, status, and composer", () => {
+    window.history.replaceState({}, "", "/?preview=1");
     render(<App />);
     expect(screen.getByText("Hey, Nithish")).toBeInTheDocument();
     expect(screen.getByText("SHRI")).toBeInTheDocument();
@@ -40,6 +47,7 @@ describe("SHRI Studio UI", () => {
   });
 
   it("opens and closes Settings drawer and previews themes", async () => {
+    window.history.replaceState({}, "", "/?preview=1");
     render(<App />);
     const settingsBtn = screen.getByLabelText("Settings");
     fireEvent.click(settingsBtn);

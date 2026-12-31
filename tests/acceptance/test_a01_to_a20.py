@@ -3,54 +3,33 @@
 from __future__ import annotations
 
 import asyncio
-import csv
-import hashlib
-import http.server
-import socketserver
-import threading
 import time
-import zipfile
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
-from xml.etree import ElementTree as ET
 
 import pytest
-
 from shri.application.execute_tool import ToolExecutor
 from shri.application.handle_request import RequestHandler
-from shri.application.routing import IntelligenceRouter
 from shri.bootstrap import create_app_context
 from shri.core.apps import Application
-from shri.core.cancellation import CancellationToken
 from shri.core.models import (
     ActionStatus,
-    ProviderCapability,
-    ProviderCompletedEvent,
-    ProviderFailedEvent,
-    ProviderRequest,
     RequestOrigin,
     UserRequest,
 )
-from shri.core.ports import SystemClock
 from shri.core.response import ResponseKind
 from shri.core.state import AssistantState
 from shri.integrations.spreadsheet import analyze_spreadsheet
 from shri.integrations.tally import TallyClient, parse_ledger_command
 from shri.memory.database import Database
 from shri.memory.repositories.local_store import SqliteNoteRepository, SqliteReminderRepository
-from shri.providers.registry import ProviderRegistry
 from shri.security.approvals import ApprovalBroker
-from shri.security.permission_manager import PermissionManager
-from shri.security.policy import PermissionDecision, create_default_policy_registry
-from shri.services.lifecycle import AssistantController
-from shri.services.usage import UsageTracker
+from shri.security.policy import create_default_policy_registry
 from shri.tools.app_index import AppIndex, consolidate
 from shri.tools.desktop import build_ui_inspect_tool, build_ui_invoke_tool, build_ui_type_tool
 from shri.tools.files import SafeFileManager, file_sha256
-from shri.tools.registry import StrictToolArgs, ToolRegistry, ToolSpec
-from shri.tools.system_status import SYSTEM_STATUS_TOOL
+from shri.tools.registry import ToolRegistry, ToolSpec
 from shri.tools.windows import (
     WindowControlArgs,
     build_launch_app_tool,
@@ -60,8 +39,7 @@ from shri.tools.windows import (
 )
 from shri.tools.youtube import VideoArgs, select_video
 from shri.voice.response_policy import VoiceResponsePolicy
-from shri.voice.tinyasr import TranscriptEvent, TranscriptKind
-from shri.voice.worker import VoiceService
+from shri.voice.tinyasr import TranscriptEvent
 from shri.workflows.store import WorkflowReplayer, WorkflowStepTemplate, WorkflowStore
 
 
@@ -291,7 +269,9 @@ def test_a05_ten_turn_continuous_voice_and_policy(tmp_path: Path) -> None:
         build_media_control_tool(controller=lambda a: (events.append(("media", a)) or True, "ok"))
     )
     reg.register(
-        build_volume_control_tool(controller=lambda a, l: (events.append(("vol", a)) or True, "ok"))
+        build_volume_control_tool(
+            controller=lambda a, level: (events.append(("vol", a)) or True, "ok")
+        )
     )
     reg.register(
         ToolSpec(
@@ -440,12 +420,16 @@ def test_a10_tally_validation_and_reconciliation() -> None:
 
         def post_xml(self, endpoint: str, xml_payload: str, *, timeout_seconds: float = 5.0) -> str:
             if "List of Companies" in xml_payload:
-                return f"<ENVELOPE><SVCURRENTCOMPANY>{self.active_company}</SVCURRENTCOMPANY></ENVELOPE>"
+                return (
+                    f"<ENVELOPE><SVCURRENTCOMPANY>{self.active_company}"
+                    "</SVCURRENTCOMPANY></ENVELOPE>"
+                )
             if "List of Groups" in xml_payload:
                 return "<ENVELOPE><GROUP NAME='Sundry Debtors'/></ENVELOPE>"
             if "List of Ledgers" in xml_payload:
                 items = "".join(
-                    f"<LEDGER NAME='{name}'><PARENT>Sundry Debtors</PARENT><OPENINGBALANCE>0</OPENINGBALANCE></LEDGER>"
+                    f"<LEDGER NAME='{name}'><PARENT>Sundry Debtors</PARENT>"
+                    f"<OPENINGBALANCE>0</OPENINGBALANCE></LEDGER>"
                     for name in self.ledgers
                 )
                 return f"<ENVELOPE>{items}</ENVELOPE>"
@@ -685,8 +669,12 @@ def test_a17_workflow_persistence_and_replay_after_restart(tmp_path: Path) -> No
     assert len(approvals_seen) == 1
 
     # Incompatible version invalidates workflow
-    with pytest.raises(Exception):
+    from shri.core.errors import ErrorCode, ShriError
+
+    with pytest.raises(ShriError, match="invalidated") as caught:
         replayer.replay(wf.id, params={"app_id": "calculator"}, current_version="v2")
+    assert caught.value.code==ErrorCode.VALIDATION_FAILED
+    assert len(approvals_seen)==1
     reloaded = store2.get_by_id(wf.id)
     assert reloaded is not None and reloaded.enabled is False
     exe.shutdown()

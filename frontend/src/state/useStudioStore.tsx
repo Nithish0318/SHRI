@@ -46,6 +46,7 @@ interface StudioContextValue {
     customModelName?: string;
   }) => Promise<void>;
   manageApps: () => Promise<void>;
+  manageAccess: () => Promise<void>;
   updateVoiceSettings: (patch: Record<string, unknown>) => Promise<void>;
   testMicrophone: () => Promise<Record<string, unknown>>;
   testSpeaker: () => Promise<Record<string, unknown>>;
@@ -63,6 +64,9 @@ export const StudioProvider: React.FC<{
   initialSnapshot?: StudioSnapshot;
   transportOverride?: StudioTransport;
 }> = ({ children, initialSnapshot, transportOverride }) => {
+  const preview = ["localhost","127.0.0.1"].includes(location.hostname)
+    && location.protocol === "http:" && new URLSearchParams(location.search).get("preview") === "1";
+  const [phase,setPhase]=useState(initialSnapshot || preview ? "ready" : "connecting");
   const transportRef = useRef<StudioTransport>(transportOverride ?? new StudioTransport());
   const [snapshot, setSnapshot] = useState<StudioSnapshot>(
     initialSnapshot ?? SYNTHETIC_DEFAULT_SNAPSHOT
@@ -114,28 +118,32 @@ export const StudioProvider: React.FC<{
   }, []);
 
   useEffect(() => {
-    if (initialSnapshot) return;
+    if (initialSnapshot || preview) return;
     let mounted = true;
     const transport = transportRef.current;
 
-    void transport.connect(
+    const timer = window.setTimeout(() => {
+      void transport.connect(
       (nextSnap) => {
         if (mounted) applySnapshot(nextSnap);
       },
       (levels) => {
         if (mounted) setAudioLevels(levels);
       }
-    ).then(async () => {
+    ).then(async connected => {
+      if (!connected) throw new Error("Unavailable");
       const res = await transport.getSnapshot();
-      if (mounted && res.ok && res.data) {
-        applySnapshot(res.data);
-      }
-    });
-
+      if (!res.ok || !res.data) throw new Error("No snapshot");
+      if (mounted) { setSnapshot(res.data); setPhase("ready"); }
+    }).catch(()=>{if(mounted) setPhase("failed");});
+    },0);
+    const timeout=window.setTimeout(()=>{if(mounted) setPhase(p=>p==="connecting"?"failed":p);},8000);
     return () => {
       mounted = false;
+      window.clearTimeout(timer);
+      window.clearTimeout(timeout);
     };
-  }, [applySnapshot, initialSnapshot]);
+  }, [applySnapshot, initialSnapshot,preview]);
 
   const activeTheme: ThemeId = previewTheme ?? snapshot.appearance.theme ?? "digital-soul";
   const effectiveReducedMotion = Boolean(snapshot.appearance.reduced_motion || systemReducedMotion);
@@ -322,6 +330,10 @@ export const StudioProvider: React.FC<{
     const result = await transportRef.current.manageApps();
     if (!result.ok) setStatusBanner(result.error ?? "Application Manager unavailable");
   }, []);
+  const manageAccess = useCallback(async () => {
+    const result = await transportRef.current.manageAccess();
+    if (!result.ok) setStatusBanner(result.error ?? "Access and models unavailable");
+  }, []);
 
   const updateVoiceSettings = useCallback(async (patch: Record<string, unknown>) => {
     if (!transportRef.current.connectedToQt) {
@@ -406,6 +418,7 @@ export const StudioProvider: React.FC<{
       updateAppearance,
       updateGeneralSettings,
       manageApps,
+      manageAccess,
       updateVoiceSettings,
       testMicrophone,
       testSpeaker,
@@ -445,11 +458,16 @@ export const StudioProvider: React.FC<{
       updateAppearance,
       updateGeneralSettings,
       manageApps,
+      manageAccess,
       updateVoiceSettings,
       windowAction,
     ]
   );
 
+  if (phase !== "ready") return <main role="alert" style={{padding:32,color:"white",background:"#141221"}}>
+    {phase==="connecting"?"Connecting to SHRI…":"Desktop connection failed. Actions are disabled."}
+    {phase==="failed" && <button onClick={()=>location.reload()}>Reconnect</button>}
+  </main>;
   return <StudioContext.Provider value={value}>{children}</StudioContext.Provider>;
 };
 

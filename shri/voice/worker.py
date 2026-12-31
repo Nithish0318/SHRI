@@ -272,6 +272,8 @@ class VoiceService:
         }
 
     def start_listening(self, *, via_wake_only: bool = False) -> tuple[bool, str | None]:
+        if not self._controller.access.has("mic"):
+            return False,"Enable microphone access in Settings"
         """Unmute and start microphone capture without duplicating streams."""
         settings = self._get_settings()
         if self._capture.is_running and not self._controller.permissions.microphone_muted:
@@ -584,6 +586,8 @@ class VoiceService:
                 self._stop_event.wait(0.05)
 
     def test_microphone(self, duration_seconds: float = 1.5) -> dict[str, Any]:
+        if not self._controller.access.has("mic"):
+            raise ValueError("Enable microphone access in Settings")
         """Record a short live mic sample on the selected input device and report RMS/peak."""
         import sounddevice as sd
 

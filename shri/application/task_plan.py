@@ -154,7 +154,7 @@ class PlanExecutor:
                     cancellation=cancellation,
                     approval_callback=approval_callback,
                 )
-                if res.status in (ActionStatus.VERIFIED, ActionStatus.SUBMITTED):
+                if res.status == ActionStatus.VERIFIED:
                     break
                 if res.status in (
                     ActionStatus.UNKNOWN,
@@ -171,7 +171,7 @@ class PlanExecutor:
             step.result = res
             results.append(res)
 
-            if res.status in (ActionStatus.VERIFIED, ActionStatus.SUBMITTED):
+            if res.status == ActionStatus.VERIFIED:
                 step.status = StepStatus.COMPLETED
                 completed_ids.add(step.step_id)
                 completed_results[step.step_id] = res

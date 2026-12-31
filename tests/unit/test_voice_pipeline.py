@@ -213,7 +213,9 @@ def test_spoken_open_youtube_variants_trigger_browser_tool(tmp_path: Path) -> No
     registry = ToolRegistry()
     launched: list[tuple[str, str]] = []
     registry.register(
-        build_open_browser_url_tool(launcher=lambda b, u: (launched.append((b, u)), (True, "ok"))[1])
+        build_open_browser_url_tool(
+            launcher=lambda b, u: (launched.append((b, u)), (True, "ok"))[1]
+        )
     )
     executor = ToolExecutor(registry=registry, broker=broker)
     handler = RequestHandler(
@@ -238,4 +240,3 @@ def test_spoken_open_youtube_variants_trigger_browser_tool(tmp_path: Path) -> No
     assert resp is not None
     assert resp.handled_locally is True
     assert launched == [("chrome", "https://www.youtube.com")]
-

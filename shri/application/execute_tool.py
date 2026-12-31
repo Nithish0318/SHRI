@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 
-from shri.core.cancellation import CancellationToken
+from shri.core.cancellation import CancellationToken, checkpoint, guard
 from shri.core.models import ActionResult, ActionStatus
 from shri.security.approvals import ApprovalBroker
 from shri.security.permission_manager import ApprovalCallback as ApprovalCallback
@@ -29,6 +31,10 @@ class ToolExecutor:
         cleanup: Callable[[], None] | None = None,
         initialize: Callable[[], None] | None = None,
     ) -> None:
+        self._inflight: set[tuple[str, str]] = set()
+        self._inflight_lock = threading.Lock()
+        self._closing = threading.Event()
+        self._locks = [threading.Lock() for _ in range(127)]
         self._cleanup = cleanup
         self._registry = registry
         self._broker = broker
@@ -43,6 +49,29 @@ class ToolExecutor:
         return self._permission_manager
 
     def execute_request(
+        self,
+        *,
+        request_id: str,
+        source: str,
+        tool_name: str,
+        raw_args: dict[str, object],
+        cancellation: CancellationToken,
+        approval_callback: ApprovalCallback | None = None,
+        explicit_user_request: bool = True,
+    ) -> ActionResult:
+        """Validate, authorize via centralized policy, execute, and record a tool call."""
+        with self._locks[hash(request_id) % len(self._locks)]:
+            return self._execute(
+                request_id=request_id,
+                source=source,
+                tool_name=tool_name,
+                raw_args=raw_args,
+                cancellation=cancellation,
+                approval_callback=approval_callback,
+                explicit_user_request=explicit_user_request,
+            )
+
+    def _execute(
         self,
         *,
         request_id: str,
@@ -142,13 +171,93 @@ class ToolExecutor:
             self._broker.record_outcome(result)
             return result
 
-        future = self._executor.submit(spec.execute, validated_args)
+        deadline = time.monotonic() + spec.timeout_seconds
+        access = self.permission_manager.access
+        generation = access.generation
+
+        def stopped() -> bool:
+            return (
+                generation != access.generation
+                or cancellation.is_cancelled
+                or self._closing.is_set()
+                or time.monotonic() >= deadline
+            )
+
+        def run() -> tuple[ActionStatus, str, str]:
+            with guard(stopped):
+                checkpoint()
+                if not self.permission_manager.access.allows(
+                    spec.name, validated_args.model_dump()
+                ):
+                    return ActionStatus.DENIED, "revoked", "Access revoked."
+                status, evidence, summary = spec.execute(validated_args)
+                if spec.verify and status in {ActionStatus.SUBMITTED, ActionStatus.VERIFIED}:
+                    checkpoint()
+                    verified, proof = spec.verify(validated_args)
+                    if not verified:
+                        return ActionStatus.UNKNOWN, proof, "Could not verify the action."
+                    return ActionStatus.VERIFIED, proof, summary
+                return status, evidence, summary
+
+        identity = (spec.name, validated_args.model_dump_json())
+
+        def release_slot() -> None:
+            with self._inflight_lock:
+                self._inflight.discard(identity)
+
+        with self._inflight_lock:
+            if identity in self._inflight and spec.name not in {
+                "system_status",
+                "ui_inspect",
+                "search_files",
+            }:
+                duplicate = ActionResult(
+                    request_id=request_id,
+                    tool_id=spec.name,
+                    status=ActionStatus.UNKNOWN,
+                    evidence="in_progress",
+                    summary="Already running. Check the result before retrying.",
+                )
+                self._broker.record_outcome(duplicate)
+                return duplicate
+            self._inflight.add(identity)
         try:
-            status, evidence, summary = future.result(timeout=spec.timeout_seconds)
-        except FuturesTimeoutError:
+            future = self._executor.submit(run)
+        except RuntimeError:
+            release_slot()
+            raise
+        future.add_done_callback(lambda _: release_slot())
+
+        def cancel_pending() -> None:
+            future.cancel()
+
+        cancellation.on_cancel(cancel_pending)
+        try:
+            while not future.done() and not stopped():
+                try:
+                    future.result(timeout=0.04)
+                except FuturesTimeoutError:
+                    continue
+            if stopped():
+                raise CancelledError
+            status, evidence, summary = future.result()
+        except (CancelledError, FuturesTimeoutError):
+            queued = future.cancel()
+            if cancellation.is_cancelled or self._closing.is_set():
+                result = ActionResult(
+                    request_id=request_id,
+                    tool_id=spec.name,
+                    status=ActionStatus.CANCELLED if queued else ActionStatus.UNKNOWN,
+                    evidence="cancelled",
+                    summary="Cancelled."
+                    if queued
+                    else "Interrupted. Check the result before retrying.",
+                )
+                self._broker.record_outcome(result)
+                return result
             unknown_status = (
                 ActionStatus.FAILED
-                if effective_risk == RiskLevel.LOW_RISK
+                if queued and effective_risk == RiskLevel.LOW_RISK
                 else ActionStatus.UNKNOWN
             )
             result = ActionResult(
@@ -187,6 +296,7 @@ class ToolExecutor:
 
     def shutdown(self) -> None:
         """Stop the serialized foreground executor."""
+        self._closing.set()
         if self._cleanup:
             self._executor.submit(self._cleanup)
             self._cleanup = None

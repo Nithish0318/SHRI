@@ -610,7 +610,8 @@ def create_default_policy_registry(
         ToolPolicyEntry(
             tool_id="ui_key",
             display_name="Send Navigation Key / Shortcut",
-            description="Press a safe key or shortcut (e.g. Enter, Tab, Ctrl+F) in a verified window.",
+            description=("Press a "
+             "safe key or shortcut (e.g. Enter, Tab, Ctrl+F) in a verified window."),
             category=PermissionCategory.SYSTEM_AND_WINDOWS,
             default_risk=RiskLevel.MEDIUM_RISK,
         )
