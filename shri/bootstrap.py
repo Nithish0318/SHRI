@@ -22,6 +22,7 @@ from shri.memory.repositories.local_store import (
     SqliteReminderRepository,
 )
 from shri.providers.chatgpt_plan import ChatGptPlanProvider
+from shri.providers.custom import CustomOpenAiProvider
 from shri.providers.gemini import GeminiApiProvider
 from shri.providers.local import LocalCommandsProvider, OllamaLocalProvider
 from shri.providers.openai_api import OpenAiApiProvider
@@ -37,8 +38,11 @@ from shri.tools.browser import build_open_page_tool, playwright_fetch_readonly
 from shri.tools.clipboard import build_read_clipboard_tool, default_win32_clipboard_reader
 from shri.tools.desktop import (
     DESKTOP_TOOL,
+    build_ui_click_tool,
     build_ui_inspect_tool,
     build_ui_invoke_tool,
+    build_ui_key_tool,
+    build_ui_scroll_tool,
     build_ui_type_tool,
 )
 from shri.tools.files import (
@@ -159,7 +163,10 @@ def create_app_context(
     tool_registry.register(build_undo_file_ops_tool(shared_file_mgr))
     tool_registry.register(build_ui_inspect_tool())
     tool_registry.register(build_ui_invoke_tool())
+    tool_registry.register(build_ui_click_tool())
     tool_registry.register(build_ui_type_tool())
+    tool_registry.register(build_ui_key_tool())
+    tool_registry.register(build_ui_scroll_tool())
     tool_registry.register(build_spreadsheet_analyze_tool())
     tool_registry.register(build_prepare_draft_tool())
     tally_client = TallyClient(
@@ -228,6 +235,14 @@ def create_app_context(
     )
     chatgpt_provider = ChatGptPlanProvider(vault=vault, client_eligible=True)
     provider_registry.register(chatgpt_provider)
+    provider_registry.register(
+        CustomOpenAiProvider(
+            vault=vault,
+            base_url=settings.custom_model_url,
+            model_name=settings.custom_model_name,
+            paid_api_enabled=settings.paid_api_enabled,
+        )
+    )
 
     usage_tracker = UsageTracker()
     router = IntelligenceRouter(

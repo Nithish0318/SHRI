@@ -125,6 +125,7 @@ class PrivacySettingsView(QWidget):
         for label_text, secret_name in (
             ("Gemini API Key:", "gemini_api_key"),
             ("OpenAI API Key:", "openai_api_key"),
+            ("Custom Model API Key:", "custom_api_key"),
         ):
             row = QHBoxLayout()
             inp = QLineEdit()

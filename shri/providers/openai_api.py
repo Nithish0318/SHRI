@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 from collections.abc import AsyncIterator
 
 from shri.core.errors import ErrorCode
@@ -13,7 +14,9 @@ from shri.core.models import (
     ProviderFailedEvent,
     ProviderRequest,
     TextDeltaEvent,
+    ToolProposalEvent,
 )
+from shri.providers.plan_tools import functions
 from shri.security.credentials import CredentialVault, CredentialVaultError
 
 
@@ -107,11 +110,30 @@ class OpenAiApiProvider:
         api_key = self._vault.get_secret(self.SECRET_KEY)
         try:
             client = OpenAI(api_key=api_key)
-            resp = client.responses.create(
-                model=self._model_id,
-                input=request.context_text,
-            )
+            if request.allowed_tool_names:
+                resp = client.responses.create(
+                    model=self._model_id,
+                    input=request.context_text,
+                    tools=functions(request.allowed_tool_names),
+                )
+            else:
+                resp = client.responses.create(
+                    model=self._model_id,
+                    input=request.context_text,
+                )
             text = resp.output_text or ""
+            for item in getattr(resp, "output", None) or []:
+                if getattr(item, "type", None) == "function_call":
+                    raw_args = getattr(item, "arguments", "{}")
+                    try:
+                        parsed_args = json.loads(raw_args) if isinstance(raw_args, str) else {}
+                    except ValueError:
+                        parsed_args = {}
+                    yield ToolProposalEvent(
+                        request_id=request.request_id,
+                        tool_name=str(getattr(item, "name", "")),
+                        arguments=parsed_args if isinstance(parsed_args, dict) else {},
+                    )
         except Exception as exc:
             msg = str(exc).lower()
             code = (

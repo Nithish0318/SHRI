@@ -175,6 +175,10 @@ export interface StudioSnapshot {
   provider: string;
   providerLabel: string;
   providers: ProviderInfo[];
+  customModel?: {
+    url: string;
+    modelName: string;
+  };
   assistantState: AssistantStateName;
   permissions: PermissionsSnapshot;
   oauthStatus: string;

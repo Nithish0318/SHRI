@@ -104,6 +104,7 @@ module = [
     "playwright.*",
     "apscheduler.*",
     "win32com.*",
+    "win32comext.*",
 ]
 ignore_missing_imports = true
 

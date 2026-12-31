@@ -599,6 +599,33 @@ def create_default_policy_registry(
     )
     reg.register(
         ToolPolicyEntry(
+            tool_id="ui_click",
+            display_name="Click Inside Verified Window",
+            description="Click a text label or coordinate inside a verified target window.",
+            category=PermissionCategory.SYSTEM_AND_WINDOWS,
+            default_risk=RiskLevel.MEDIUM_RISK,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="ui_key",
+            display_name="Send Navigation Key / Shortcut",
+            description="Press a safe key or shortcut (e.g. Enter, Tab, Ctrl+F) in a verified window.",
+            category=PermissionCategory.SYSTEM_AND_WINDOWS,
+            default_risk=RiskLevel.MEDIUM_RISK,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="ui_scroll",
+            display_name="Scroll Inside Verified Window",
+            description="Scroll up or down inside a verified target window.",
+            category=PermissionCategory.SYSTEM_AND_WINDOWS,
+            default_risk=RiskLevel.MEDIUM_RISK,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
             tool_id="organize_folder",
             display_name="Organize Approved Folder",
             description="Reversibly organize files in an approved folder with collision checks.",

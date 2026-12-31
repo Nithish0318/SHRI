@@ -47,6 +47,7 @@ export const SettingsPanel: React.FC = () => {
   const {
     snapshot,
     selectProvider,
+    saveApiKey,
     updateAppearance,
     updateGeneralSettings,
     manageApps,
@@ -60,6 +61,10 @@ export const SettingsPanel: React.FC = () => {
   const [owner, setOwner] = useState(snapshot.owner);
   const [language, setLanguage] = useState<LanguageChoice>(snapshot.language);
   const [draftApp, setDraftApp] = useState<AppearanceConfig>(snapshot.appearance);
+  const [customUrl, setCustomUrl] = useState(snapshot.customModel?.url ?? "");
+  const [customModel, setCustomModel] = useState(snapshot.customModel?.modelName ?? "");
+  const [customKey, setCustomKey] = useState("");
+  const [customStatus, setCustomStatus] = useState("");
   const [savedFeedback, setSavedFeedback] = useState("");
   const [audioTestStatus, setAudioTestStatus] = useState("");
 
@@ -67,7 +72,9 @@ export const SettingsPanel: React.FC = () => {
     setOwner(snapshot.owner);
     setLanguage(snapshot.language);
     setDraftApp(snapshot.appearance);
-  }, [snapshot.owner, snapshot.language, snapshot.appearance]);
+    setCustomUrl(snapshot.customModel?.url ?? "");
+    setCustomModel(snapshot.customModel?.modelName ?? "");
+  }, [snapshot.owner, snapshot.language, snapshot.appearance, snapshot.customModel]);
 
   useEffect(() => {
     return () => {
@@ -127,6 +134,73 @@ export const SettingsPanel: React.FC = () => {
                 </option>
               ))}
             </select>
+          )}
+
+          {snapshot.provider === "custom" && (
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 6,
+                marginTop: 6,
+                padding: 10,
+                borderRadius: 10,
+                background: "rgba(255,255,255,0.03)",
+                border: "1px solid var(--border-subtle)",
+              }}
+            >
+              <div style={{ fontSize: 12, fontWeight: 600, color: "var(--text-primary)" }}>
+                Set up your own model (OpenAI-compatible)
+              </div>
+              <input
+                type="url"
+                value={customUrl}
+                onChange={(e) => setCustomUrl(e.target.value)}
+                placeholder="Endpoint URL (e.g. https://api.groq.com/openai/v1 or http://localhost:1234/v1)"
+                aria-label="Custom Model Endpoint URL"
+                style={inputStyle}
+              />
+              <input
+                type="text"
+                value={customModel}
+                onChange={(e) => setCustomModel(e.target.value)}
+                placeholder="Model name (e.g. llama-3.3-70b-versatile)"
+                aria-label="Custom Model Name"
+                style={inputStyle}
+              />
+              <input
+                type="password"
+                value={customKey}
+                onChange={(e) => setCustomKey(e.target.value)}
+                placeholder="API Key (optional for localhost)"
+                aria-label="Custom Model API Key"
+                style={inputStyle}
+              />
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await updateGeneralSettings({
+                      customModelUrl: customUrl.trim(),
+                      customModelName: customModel.trim(),
+                    });
+                    if (customKey.trim()) {
+                      await saveApiKey("custom_api_key", customKey.trim());
+                      setCustomKey("");
+                    }
+                    setCustomStatus("Custom model configuration saved.");
+                  } catch (err) {
+                    setCustomStatus(err instanceof Error ? err.message : "Failed to save custom model.");
+                  }
+                }}
+                style={neutralBtn}
+              >
+                Save Custom Model
+              </button>
+              {customStatus && (
+                <div style={{ fontSize: 11, color: "var(--text-secondary)" }}>{customStatus}</div>
+              )}
+            </div>
           )}
         </div>
       </section>

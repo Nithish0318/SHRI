@@ -39,7 +39,12 @@ interface StudioContextValue {
   deleteMemory: (noteId: string) => Promise<void>;
   clearConversation: () => Promise<void>;
   updateAppearance: (patch: Partial<AppearanceConfig>) => Promise<void>;
-  updateGeneralSettings: (patch: { owner?: string; language?: LanguageChoice }) => Promise<void>;
+  updateGeneralSettings: (patch: {
+    owner?: string;
+    language?: LanguageChoice;
+    customModelUrl?: string;
+    customModelName?: string;
+  }) => Promise<void>;
   manageApps: () => Promise<void>;
   updateVoiceSettings: (patch: Record<string, unknown>) => Promise<void>;
   testMicrophone: () => Promise<Record<string, unknown>>;

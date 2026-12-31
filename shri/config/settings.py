@@ -7,15 +7,27 @@ import os
 from importlib import resources
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 LanguageChoice = Literal["Tanglish", "Tamil", "English"]
-ProviderChoice = Literal["local_commands", "ollama", "gemini", "openai", "chatgpt_plan"]
+ProviderChoice = Literal["local_commands", "ollama", "gemini", "openai", "chatgpt_plan", "custom"]
 MonitoringModeChoice = Literal["off", "basic", "smart", "intelligent"]
 ThemeChoice = Literal["digital-soul", "neural-orb", "living-universe"]
 QualityChoice = Literal["auto", "low", "medium", "high"]
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def is_loopback_url(raw_url: str) -> bool:
+    """Return True if raw_url is empty or targets localhost / 127.0.0.1 / ::1."""
+    clean = raw_url.strip()
+    if not clean:
+        return True
+    host = (urlparse(clean).hostname or "").lower()
+    return host in _LOOPBACK_HOSTS
 
 
 class AppearanceSettings(BaseModel):
@@ -89,7 +101,29 @@ class Settings(BaseModel):
     launch_at_login: bool = False
     tally_enabled: bool = False
     tally_endpoint: str = "http://127.0.0.1:9000"
+    custom_model_url: str = Field(default="", max_length=512)
+    custom_model_name: str = Field(default="", max_length=200)
     appearance: AppearanceSettings = Field(default_factory=AppearanceSettings)
+
+    @field_validator("custom_model_url")
+    @classmethod
+    def validate_custom_model_url(cls, value: str) -> str:
+        clean = value.strip()
+        if not clean:
+            return ""
+        parsed = urlparse(clean)
+        scheme = parsed.scheme.lower()
+        host = (parsed.hostname or "").lower()
+        if not host:
+            raise ValueError("Custom model URL must include a valid host")
+        is_loopback = host in {"localhost", "127.0.0.1", "::1"}
+        if scheme == "https":
+            return clean
+        if scheme == "http" and is_loopback:
+            return clean
+        raise ValueError(
+            "Custom model URL must use https:// (http:// is allowed only for localhost/127.0.0.1)"
+        )
 
     @field_validator("timezone")
     @classmethod

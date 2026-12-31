@@ -13,7 +13,9 @@ from shri.core.models import (
     ProviderFailedEvent,
     ProviderRequest,
     TextDeltaEvent,
+    ToolProposalEvent,
 )
+from shri.providers.plan_tools import chat_functions
 from shri.security.credentials import CredentialVault, CredentialVaultError
 
 
@@ -101,11 +103,34 @@ class GeminiApiProvider:
         api_key = self._vault.get_secret(self.SECRET_KEY)
         try:
             client = genai.Client(api_key=api_key)
+            config = None
+            if request.allowed_tool_names:
+                decls = [
+                    {
+                        "name": f["function"]["name"],
+                        "description": f["function"]["description"],
+                        "parameters": f["function"]["parameters"],
+                    }
+                    for f in chat_functions(request.allowed_tool_names)
+                ]
+                config = {"tools": [{"function_declarations": decls}]}
             response = client.models.generate_content(
                 model=self._model_id,
                 contents=request.context_text,
+                config=config,  # type: ignore[arg-type]
             )
             text = response.text or ""
+            for cand in getattr(response, "candidates", None) or []:
+                content = getattr(cand, "content", None)
+                for part in getattr(content, "parts", None) or []:
+                    fc = getattr(part, "function_call", None)
+                    if fc is not None and getattr(fc, "name", None):
+                        raw_args = getattr(fc, "args", None) or {}
+                        yield ToolProposalEvent(
+                            request_id=request.request_id,
+                            tool_name=str(fc.name),
+                            arguments=dict(raw_args) if isinstance(raw_args, dict) else {},
+                        )
         except Exception as exc:
             msg = str(exc).lower()
             code = (

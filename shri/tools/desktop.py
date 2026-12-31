@@ -182,7 +182,7 @@ def desktop_action(args: StrictToolArgs) -> Outcome:
         win32com.client.Dispatch("Shell.Application").MinimizeAll()
         return ActionStatus.SUBMITTED, "minimize_all", "Requested the desktop."
     if args.action == "open_folder":
-        from win32com.shell import shell, shellcon
+        from win32comext.shell import shell, shellcon
 
         known = {
             "documents": shellcon.CSIDL_PERSONAL,
@@ -288,7 +288,10 @@ class UiTypeArgs(StrictToolArgs):
 
 
 def _default_ui_inspect(title_substring: str, limit: int) -> Outcome:
+    import win32gui
     from pywinauto import Desktop
+
+    from shri.tools.win_ocr import ocr_window_region
 
     matches = [w for w in windows() if title_substring.casefold() in w[1].casefold()]
     if len(matches) != 1:
@@ -297,21 +300,37 @@ def _default_ui_inspect(title_substring: str, limit: int) -> Outcome:
             "window_not_unique",
             "Specify one visible window to inspect.",
         )
-    window = Desktop(backend="uia").window(handle=matches[0][0])
+    hwnd = matches[0][0]
+    w_left, w_top, w_right, w_bottom = win32gui.GetWindowRect(hwnd)
+    window = Desktop(backend="uia").window(handle=hwnd)
     items: list[str] = []
     for ctrl in window.descendants():
         with suppress(Exception):
             name = (ctrl.element_info.name or "").strip()
             ctype = (ctrl.element_info.control_type or "").strip()
             if name and ctrl.is_visible():
-                items.append(f"{ctype}: {name}")
+                rect = ctrl.rectangle()
+                cx = int((rect.left + rect.right) / 2) - w_left
+                cy = int((rect.top + rect.bottom) / 2) - w_top
+                items.append(f"[UIA] {ctype}: {name} @ ({cx},{cy})")
                 if len(items) >= limit:
                     break
+
+    # Hybrid fallback: if UIA exposes fewer than 3 controls (e.g. TallyPrime, Chrome web canvas),
+    # run Windows built-in OCR on the cropped window bounds.
+    if len(items) < 3:
+        with suppress(Exception):
+            _bounds, ocr_lines = ocr_window_region(hwnd)
+            for ln in ocr_lines:
+                items.append(f"[OCR] {ln.text} @ ({ln.cx},{ln.cy})")
+                if len(items) >= limit:
+                    break
+
     if not items:
         return (
             ActionStatus.FAILED,
             "unsupported_ui",
-            f"No usable semantic controls exposed for '{matches[0][1]}'.",
+            f"No usable semantic controls or OCR text found for '{matches[0][1]}'.",
         )
     return ActionStatus.VERIFIED, f"controls={len(items)}", "\n".join(items)
 
@@ -335,6 +354,18 @@ def _default_ui_invoke(title_substring: str, control_name: str, control_type: st
             ):
                 if not control_type or ctype.casefold() == control_type.casefold():
                     found.append(ctrl)
+    if not found:
+        for ctrl in window.descendants():
+            with suppress(Exception):
+                name = (ctrl.element_info.name or "").strip()
+                ctype = (ctrl.element_info.control_type or "").strip()
+                if (
+                    control_name.casefold() in name.casefold()
+                    and ctrl.is_visible()
+                    and ctrl.is_enabled()
+                ):
+                    if not control_type or ctype.casefold() == control_type.casefold():
+                        found.append(ctrl)
     if len(found) != 1:
         return (
             ActionStatus.FAILED,
@@ -348,6 +379,10 @@ def _default_ui_invoke(title_substring: str, control_name: str, control_type: st
     with suppress(Exception):
         target_ctrl.toggle()
         return ActionStatus.VERIFIED, "uia_toggle", f"Toggled '{control_name}'."
+    if focus(matches[0][0]):
+        with suppress(Exception):
+            target_ctrl.click_input()
+            return ActionStatus.VERIFIED, "uia_mouse_click", f"Clicked '{control_name}'."
     return ActionStatus.FAILED, "invoke_failed", f"Control '{control_name}' did not respond."
 
 
@@ -486,6 +521,287 @@ def build_ui_type_tool(
             f"Type {len(a.text)} chars into '{a.title_substring}'"
             if isinstance(a, UiTypeArgs)
             else "Type text"
+        ),
+        execute=_execute,
+    )
+
+
+class UiClickArgs(StrictToolArgs):
+    """Click a UI element by OCR/UIA text label or window-relative (x, y) coordinates."""
+
+    title_substring: str = Field(min_length=1, max_length=120)
+    text_query: str = Field(default="", max_length=120)
+    x: int | None = Field(default=None, ge=0, le=10000)
+    y: int | None = Field(default=None, ge=0, le=10000)
+    button: Literal["left", "right", "double"] = "left"
+
+
+class UiKeyArgs(StrictToolArgs):
+    """Press a safe navigation or editing key/shortcut inside a verified window."""
+
+    title_substring: str = Field(min_length=1, max_length=120)
+    keys: str = Field(min_length=1, max_length=40)
+
+
+class UiScrollArgs(StrictToolArgs):
+    """Scroll up or down inside a verified target window."""
+
+    title_substring: str = Field(min_length=1, max_length=120)
+    direction: Literal["up", "down"] = "down"
+    clicks: int = Field(default=3, ge=1, le=20)
+
+
+_SAFE_KEY_MAP: dict[str, str] = {
+    "enter": "{ENTER}",
+    "return": "{ENTER}",
+    "tab": "{TAB}",
+    "shift+tab": "+{TAB}",
+    "escape": "{ESC}",
+    "esc": "{ESC}",
+    "backspace": "{BACKSPACE}",
+    "delete": "{DELETE}",
+    "space": " ",
+    "up": "{UP}",
+    "down": "{DOWN}",
+    "left": "{LEFT}",
+    "right": "{RIGHT}",
+    "home": "{HOME}",
+    "end": "{END}",
+    "pageup": "{PGUP}",
+    "pagedown": "{PGDN}",
+    "ctrl+a": "^a",
+    "ctrl+c": "^c",
+    "ctrl+v": "^v",
+    "ctrl+f": "^f",
+    "ctrl+l": "^l",
+    "ctrl+k": "^k",
+    "ctrl+enter": "^{ENTER}",
+    "alt+enter": "%{ENTER}",
+}
+
+
+def _default_window_bounds_and_focus(title_substring: str) -> tuple[int, str, str, tuple[int, int, int, int]] | None:
+    import win32gui
+
+    matches = [w for w in windows() if title_substring.casefold() in w[1].casefold()]
+    if len(matches) != 1:
+        return None
+    hwnd, title, exe_path = matches[0]
+    if not focus(hwnd):
+        return None
+    left, top, right, bottom = win32gui.GetWindowRect(hwnd)
+    return hwnd, title, Path(exe_path).name.lower(), (left, top, max(1, right - left), max(1, bottom - top))
+
+
+def _default_mouse_click(abs_x: int, abs_y: int, button: str) -> bool:
+    try:
+        from pywinauto import mouse
+
+        if button == "double":
+            mouse.double_click(button="left", coords=(abs_x, abs_y))
+        elif button == "right":
+            mouse.right_click(coords=(abs_x, abs_y))
+        else:
+            mouse.click(button="left", coords=(abs_x, abs_y))
+        return True
+    except Exception:
+        return False
+
+
+def _default_mouse_scroll(abs_x: int, abs_y: int, wheel_dist: int) -> bool:
+    try:
+        from pywinauto import mouse
+
+        mouse.scroll(coords=(abs_x, abs_y), wheel_dist=wheel_dist)
+        return True
+    except Exception:
+        return False
+
+
+def _default_send_hotkey(seq: str) -> bool:
+    try:
+        from pywinauto.keyboard import send_keys
+
+        send_keys(seq, with_spaces=True, pause=0.02)
+        return True
+    except Exception:
+        return False
+
+
+def build_ui_click_tool(
+    window_resolver: Callable[[str], tuple[int, str, str, tuple[int, int, int, int]] | None]
+    | None = None,
+    ocr_finder: Callable[[int, str], tuple[int, int] | None] | None = None,
+    clicker: Callable[[int, int, str], bool] | None = None,
+    foreground_checker: Callable[[], tuple[int, str, str]] | None = None,
+) -> ToolSpec:
+    """Create a foreground-guarded mouse click tool using OCR text or window-relative (x, y)."""
+    resolve_win = window_resolver or _default_window_bounds_and_focus
+    do_click = clicker or _default_mouse_click
+    check_fg = foreground_checker or default_foreground_info
+
+    def _default_ocr_find(hwnd: int, query: str) -> tuple[int, int] | None:
+        from shri.tools.win_ocr import find_ocr_target, ocr_window_region
+
+        _b, lines = ocr_window_region(hwnd)
+        hit = find_ocr_target(lines, query)
+        return (hit.cx, hit.cy) if hit else None
+
+    find_text = ocr_finder or _default_ocr_find
+
+    def _execute(args: StrictToolArgs) -> Outcome:
+        assert isinstance(args, UiClickArgs)
+        info = resolve_win(args.title_substring)
+        if info is None:
+            return ActionStatus.FAILED, "window_not_unique", "Specify one visible window to click."
+        hwnd, _title, proc, (w_left, w_top, w_width, w_height) = info
+        if proc in _BLOCKED_TYPING_PROCESSES:
+            return (
+                ActionStatus.DENIED,
+                "blocked_foreground_process",
+                f"Refused to click inside protected/terminal window ({proc}).",
+            )
+
+        rel_x, rel_y = args.x, args.y
+        if (rel_x is None or rel_y is None) and args.text_query.strip():
+            # Try UIA first, then Windows OCR
+            found_xy = find_text(hwnd, args.text_query.strip())
+            if found_xy is None:
+                return (
+                    ActionStatus.FAILED,
+                    "target_not_found",
+                    f"Could not find '{args.text_query}' inside '{args.title_substring}'.",
+                )
+            rel_x, rel_y = found_xy
+
+        if rel_x is None or rel_y is None:
+            return ActionStatus.FAILED, "missing_coords", "Provide text_query or (x, y) coordinates."
+        if not (0 <= rel_x < w_width and 0 <= rel_y < w_height):
+            return (
+                ActionStatus.FAILED,
+                "out_of_bounds",
+                f"Coordinates ({rel_x},{rel_y}) are outside window bounds ({w_width}x{w_height}).",
+            )
+
+        cur_hwnd, _cur_title, cur_proc = check_fg()
+        if cur_hwnd != hwnd or cur_proc.lower() in _BLOCKED_TYPING_PROCESSES:
+            return (
+                ActionStatus.FAILED,
+                "foreground_changed",
+                "Click aborted: foreground window changed.",
+            )
+
+        if not do_click(w_left + rel_x, w_top + rel_y, args.button):
+            return ActionStatus.FAILED, "click_failed", "Mouse click failed."
+        label = args.text_query or f"({rel_x},{rel_y})"
+        return ActionStatus.VERIFIED, f"clicked:{rel_x},{rel_y}", f"Clicked {label}."
+
+    return ToolSpec(
+        name="ui_click",
+        description="Click a text label (via OCR) or window-relative (x,y) inside a verified window.",
+        args_model=UiClickArgs,
+        risk=RiskLevel.MEDIUM_RISK,
+        category="ui_automation",
+        timeout_seconds=15.0,
+        preview=lambda a: (
+            f"Click '{a.text_query or f'({a.x},{a.y})'}' in '{a.title_substring}'"
+            if isinstance(a, UiClickArgs)
+            else "Click UI"
+        ),
+        execute=_execute,
+    )
+
+
+def build_ui_key_tool(
+    foreground_checker: Callable[[], tuple[int, str, str]] | None = None,
+    key_sender: Callable[[str], bool] | None = None,
+) -> ToolSpec:
+    """Send an allowlisted navigation/editing key or shortcut to a verified foreground window."""
+    check_fg = foreground_checker or default_foreground_info
+    send_key = key_sender or _default_send_hotkey
+
+    def _execute(args: StrictToolArgs) -> Outcome:
+        assert isinstance(args, UiKeyArgs)
+        norm = args.keys.strip().lower().replace(" ", "")
+        seq = _SAFE_KEY_MAP.get(norm)
+        if seq is None:
+            return (
+                ActionStatus.DENIED,
+                "unsupported_key",
+                f"Key '{args.keys}' is not in the safe navigation/editing allowlist.",
+            )
+        hwnd, title, proc = check_fg()
+        if not hwnd or not title:
+            return ActionStatus.FAILED, "no_foreground", "No verified foreground window."
+        if proc.lower() in _BLOCKED_TYPING_PROCESSES:
+            return (
+                ActionStatus.DENIED,
+                "blocked_foreground_process",
+                f"Refused to send keys to protected/terminal window ({proc}).",
+            )
+        if args.title_substring.casefold() not in title.casefold():
+            return (
+                ActionStatus.FAILED,
+                "foreground_mismatch",
+                f"Key aborted: active window '{title}' does not match '{args.title_substring}'.",
+            )
+        if not send_key(seq):
+            return ActionStatus.FAILED, "key_failed", f"Failed to send '{args.keys}'."
+        return ActionStatus.VERIFIED, f"key:{norm}", f"Pressed '{args.keys}'."
+
+    return ToolSpec(
+        name="ui_key",
+        description="Press a safe key or shortcut (enter, tab, escape, ctrl+f, ctrl+l) in a window.",
+        args_model=UiKeyArgs,
+        risk=RiskLevel.MEDIUM_RISK,
+        category="ui_automation",
+        timeout_seconds=8.0,
+        preview=lambda a: (
+            f"Press '{a.keys}' in '{a.title_substring}'" if isinstance(a, UiKeyArgs) else "Press key"
+        ),
+        execute=_execute,
+    )
+
+
+def build_ui_scroll_tool(
+    window_resolver: Callable[[str], tuple[int, str, str, tuple[int, int, int, int]] | None]
+    | None = None,
+    scroller: Callable[[int, int, int], bool] | None = None,
+) -> ToolSpec:
+    """Scroll up or down inside a verified target window."""
+    resolve_win = window_resolver or _default_window_bounds_and_focus
+    do_scroll = scroller or _default_mouse_scroll
+
+    def _execute(args: StrictToolArgs) -> Outcome:
+        assert isinstance(args, UiScrollArgs)
+        info = resolve_win(args.title_substring)
+        if info is None:
+            return ActionStatus.FAILED, "window_not_unique", "Specify one visible window to scroll."
+        _hwnd, _title, proc, (w_left, w_top, w_width, w_height) = info
+        if proc in _BLOCKED_TYPING_PROCESSES:
+            return (
+                ActionStatus.DENIED,
+                "blocked_foreground_process",
+                f"Refused to scroll protected/terminal window ({proc}).",
+            )
+        wheel = args.clicks if args.direction == "up" else -args.clicks
+        cx = w_left + w_width // 2
+        cy = w_top + w_height // 2
+        if not do_scroll(cx, cy, wheel):
+            return ActionStatus.FAILED, "scroll_failed", "Mouse scroll failed."
+        return ActionStatus.VERIFIED, f"scroll:{args.direction}:{args.clicks}", f"Scrolled {args.direction}."
+
+    return ToolSpec(
+        name="ui_scroll",
+        description="Scroll up or down inside a verified target window.",
+        args_model=UiScrollArgs,
+        risk=RiskLevel.MEDIUM_RISK,
+        category="ui_automation",
+        timeout_seconds=8.0,
+        preview=lambda a: (
+            f"Scroll {a.direction} in '{a.title_substring}'"
+            if isinstance(a, UiScrollArgs)
+            else "Scroll UI"
         ),
         execute=_execute,
     )

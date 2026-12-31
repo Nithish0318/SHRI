@@ -34,6 +34,8 @@
   "launch_at_login": false,
   "tally_enabled": false,
   "tally_endpoint": "http://127.0.0.1:9000",
+  "custom_model_url": "",
+  "custom_model_name": "",
   "appearance": {
     "theme": "digital-soul",
     "quality": "auto",

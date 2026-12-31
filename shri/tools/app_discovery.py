@@ -91,7 +91,7 @@ def _registry() -> Iterator[tuple[str, str, str, str]]:
 
 def _shortcuts() -> Iterator[tuple[str, str, str]]:
     import win32com.client
-    from win32com.shell import shell, shellcon
+    from win32comext.shell import shell, shellcon
 
     wsh = win32com.client.Dispatch("WScript.Shell")
     for csidl in (

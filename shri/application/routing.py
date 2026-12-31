@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+import re
+import time
 from dataclasses import dataclass
 
 from shri.application.handle_request import CommandResponse, RequestHandler
@@ -116,85 +119,180 @@ class IntelligenceRouter:
                 budget_warn = budget_msg
 
         # 3. Stream from selected provider (never silently switch to another paid provider).
-        req = ProviderRequest(
-            request_id=request.request_id,
-            capability="image" if approved_image is not None else "text",
-            context_text=request.text,
-            allowed_tool_names=(
+        recent_target = self._local.context.resolve_window_target()
+        context_text = (
+            f"[Recent target window: {recent_target}]\n{request.text}"
+            if recent_target
+            else request.text
+        )
+        allowed_tools = (
+            (
                 "youtube_play",
                 "open_browser_url",
                 "launch_app",
                 "window_control",
                 "media_control",
                 "volume_control",
+                "ui_inspect",
+                "ui_invoke",
+                "ui_click",
+                "ui_type",
+                "ui_key",
+                "ui_scroll",
+                "desktop_control",
             )
-            if selected_provider_id == "chatgpt_plan"
+            if caps.tools
             and request.origin in (RequestOrigin.TYPED, RequestOrigin.SPOKEN)
             and approved_image is None
-            else (),
-            approved_image=approved_image,
-            cancellation=request.cancellation,
+            else ()
         )
-        proposals: list[ToolProposalEvent] = []
-        completed = False
+        max_steps = 12 if allowed_tools else 1
+        active_budget_s = 60.0
+        active_elapsed_s = 0.0
+        step_history: list[str] = []
+        last_sig: str | None = None
+        repeat_count = 0
         full_text = ""
-        failed: ProviderFailedEvent | None = None
-        self._usage.record_outbound_call()
-        async for event in provider.stream_reply(req):
-            if isinstance(event, ProviderCompletedEvent):
-                completed = True
-                full_text = event.full_text
-            elif isinstance(event, ToolProposalEvent):
-                proposals.append(event)
-            elif isinstance(event, ProviderFailedEvent):
-                failed = event
+        kind = ResponseKind.CONVERSATION
+        completed = False
 
-        if failed is not None:
-            self._usage.record(
-                UsageRecord(
-                    provider_id=selected_provider_id,
-                    model_id=selected_provider_id,
-                    duration_ms=0.0,
-                    estimated_cost_usd=None,
-                    error_code=str(failed.code),
+        for step_idx in range(max_steps):
+            if request.cancellation.is_cancelled or active_elapsed_s >= active_budget_s:
+                break
+            step_prompt = context_text
+            if step_history:
+                history_block = "\n".join(step_history[-8:])
+                step_prompt = (
+                    f"{context_text}\n\n[Executed steps]\n{history_block}\n\n"
+                    "Based on the observations above, call the next tool to continue, "
+                    "or reply with a concise final summary if the task is complete."
                 )
+
+            req = ProviderRequest(
+                request_id=request.request_id if step_idx == 0 else f"{request.request_id}:s{step_idx}",
+                capability="image" if approved_image is not None else "text",
+                context_text=step_prompt,
+                allowed_tool_names=allowed_tools,
+                approved_image=approved_image,
+                cancellation=request.cancellation,
             )
-            if auto_local_fallback and selected_provider_id != "local_commands":
+            proposals: list[ToolProposalEvent] = []
+            completed = False
+            step_text = ""
+            failed: ProviderFailedEvent | None = None
+            t_start = time.monotonic()
+            self._usage.record_outbound_call()
+            async for event in provider.stream_reply(req):
+                if isinstance(event, ProviderCompletedEvent):
+                    completed = True
+                    step_text = event.full_text
+                elif isinstance(event, ToolProposalEvent):
+                    proposals.append(event)
+                elif isinstance(event, ProviderFailedEvent):
+                    failed = event
+            active_elapsed_s += time.monotonic() - t_start
+
+            if failed is not None:
+                self._usage.record(
+                    UsageRecord(
+                        provider_id=selected_provider_id,
+                        model_id=selected_provider_id,
+                        duration_ms=0.0,
+                        estimated_cost_usd=None,
+                        error_code=str(failed.code),
+                    )
+                )
+                if auto_local_fallback and selected_provider_id != "local_commands":
+                    return RoutedReply(
+                        request_id=request.request_id,
+                        provider_id="local_commands",
+                        reply_text=f"{failed.message} Switched to local-only mode as preselected.",
+                        handled_locally=True,
+                        offered_local_fallback=True,
+                    )
                 return RoutedReply(
                     request_id=request.request_id,
-                    provider_id="local_commands",
-                    reply_text=(f"{failed.message} Switched to local-only mode as preselected."),
-                    handled_locally=True,
-                    offered_local_fallback=True,
+                    provider_id=selected_provider_id,
+                    reply_text=f"{failed.message} (No silent provider switch performed.)",
+                    handled_locally=False,
+                    offered_local_fallback=(failed.code != ErrorCode.CANCELLED),
                 )
-            return RoutedReply(
-                request_id=request.request_id,
-                provider_id=selected_provider_id,
-                reply_text=f"{failed.message} (No silent provider switch performed.)",
-                handled_locally=False,
-                offered_local_fallback=(failed.code != ErrorCode.CANCELLED),
-            )
 
-        kind = ResponseKind.CONVERSATION if completed else ResponseKind.ACTION_ERROR
-        if proposals:
-            if (
-                completed
-                and len(proposals) == 1
-                and proposals[0].tool_name in req.allowed_tool_names
-            ):
-                call = proposals[0]
-                outcome = self._local.invoke(
-                    request, call.tool_name, call.arguments, approval_callback
-                )
-                full_text = outcome.reply_text
-                kind = (
-                    ResponseKind.CLARIFICATION_REQUIRED
-                    if outcome.needs_clarification
-                    else outcome.kind
-                )
-            else:
+            if not completed:
+                kind = ResponseKind.ACTION_ERROR
+                break
+
+            if not proposals:
+                if step_idx == 0 and recent_target:
+                    m_click = re.match(
+                        r"^(?:(?:click|press|tap)\s+(?:on\s+)?(.+?)|(.+?)\s+click\s+pannu)[.?!]*$",
+                        request.text.strip(),
+                        re.I,
+                    )
+                    if m_click:
+                        ctrl_name = (m_click.group(1) or m_click.group(2) or "").strip()
+                        if ctrl_name:
+                            outcome = self._local.invoke(
+                                request,
+                                "ui_invoke",
+                                {"title_substring": recent_target, "control_name": ctrl_name},
+                                approval_callback,
+                            )
+                            full_text = outcome.reply_text
+                            kind = (
+                                ResponseKind.CLARIFICATION_REQUIRED
+                                if outcome.needs_clarification
+                                else outcome.kind
+                            )
+                            break
+                full_text = step_text
+                kind = ResponseKind.CONVERSATION if not step_history else ResponseKind.ACTION_SUCCESS
+                break
+
+            if len(proposals) > 1 or proposals[0].tool_name not in req.allowed_tool_names:
                 kind = ResponseKind.CLARIFICATION_REQUIRED
                 full_text = "No action taken. Please request one supported action."
+                break
+
+            call = proposals[0]
+            sig = f"{call.tool_name}:{json.dumps(call.arguments, sort_keys=True)}"
+            if sig == last_sig:
+                repeat_count += 1
+                if repeat_count >= 2:
+                    kind = ResponseKind.ACTION_ERROR
+                    full_text = f"Stopped: '{call.tool_name}' repeated without progress."
+                    break
+            else:
+                last_sig = sig
+                repeat_count = 0
+
+            step_req = UserRequest(
+                request_id=f"{request.request_id}:step{step_idx}",
+                origin=request.origin,
+                text=request.text,
+                locale=request.locale,
+                cancellation=request.cancellation,
+            )
+            outcome = self._local.invoke(
+                step_req, call.tool_name, call.arguments, approval_callback
+            )
+            full_text = outcome.reply_text
+            kind = (
+                ResponseKind.CLARIFICATION_REQUIRED
+                if outcome.needs_clarification
+                else outcome.kind
+            )
+            step_history.append(
+                f"Step {step_idx + 1}: {call.tool_name}({json.dumps(call.arguments)}) -> "
+                f"{outcome.kind.value}: {outcome.reply_text}"
+            )
+            if outcome.kind == ResponseKind.ACTION_ERROR and (
+                "Denied" in outcome.reply_text or "disabled" in outcome.reply_text
+            ):
+                break
+            # Single-shot non-observation actions don't need extra loop turns unless multi-step
+            if call.tool_name in {"launch_app", "open_browser_url", "youtube_play", "media_control", "volume_control"}:
+                break
 
         self._usage.record(
             UsageRecord(

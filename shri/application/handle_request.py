@@ -115,6 +115,10 @@ class RequestHandler:
         if result.status in (ActionStatus.VERIFIED, ActionStatus.SUBMITTED):
             if name == "launch_app":
                 app_label = str(args.get("app_id", ""))
+                if app_label.startswith("app_") and result.summary:
+                    cleaned = result.summary.removeprefix("Opened ").removeprefix("Focused ").rstrip(".")
+                    if cleaned:
+                        app_label = cleaned
                 self.context.record_app(app_label, app_label)
             elif name == "window_control" and args.get("action") != "list":
                 title = str(args.get("title_substring", ""))

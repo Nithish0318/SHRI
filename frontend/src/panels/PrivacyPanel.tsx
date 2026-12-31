@@ -27,6 +27,7 @@ export const PrivacyPanel: React.FC = () => {
 
   const [geminiKey, setGeminiKey] = useState("");
   const [openaiKey, setOpenaiKey] = useState("");
+  const [customKey, setCustomKey] = useState("");
   const [keyStatus, setKeyStatus] = useState("");
   const [oauthMsg, setOauthMsg] = useState(snapshot.oauthStatus);
 
@@ -172,6 +173,23 @@ export const PrivacyPanel: React.FC = () => {
             <button
               type="button"
               onClick={() => void handleSaveKey("openai_api_key", openaiKey, () => setOpenaiKey(""))}
+              style={neutralBtn}
+            >
+              <KeyRound size={13} /> Save
+            </button>
+          </div>
+          <div style={{ display: "flex", gap: 6 }}>
+            <input
+              type="password"
+              value={customKey}
+              onChange={(e) => setCustomKey(e.target.value)}
+              placeholder="Paste Custom Model API Key (Optional)"
+              aria-label="Custom Model API Key"
+              style={inputStyle}
+            />
+            <button
+              type="button"
+              onClick={() => void handleSaveKey("custom_api_key", customKey, () => setCustomKey(""))}
               style={neutralBtn}
             >
               <KeyRound size={13} /> Save

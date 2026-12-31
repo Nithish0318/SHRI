@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from shri.application.handle_request import CommandResponse, RequestHandler
-from shri.config.settings import AppearanceSettings, Settings, SettingsStore
+from shri.config.settings import AppearanceSettings, Settings, SettingsStore, is_loopback_url
 from shri.core.models import ProviderCapability, RequestOrigin, UserRequest
 from shri.core.ports import NoteRepository, ReminderRepository
 from shri.core.state import AssistantState
@@ -44,6 +44,7 @@ class StudioPresenter:
         on_chatgpt_signin: Callable[[], str] | None = None,
         on_chatgpt_disconnect: Callable[[], str] | None = None,
         on_appearance_changed: Callable[[AppearanceSettings], None] | None = None,
+        on_custom_model_changed: Callable[[str, str], None] | None = None,
         voice_service: VoiceService | None = None,
         permission_manager: PermissionManager | None = None,
         initial_oauth_status: str = "Not connected",
@@ -66,6 +67,7 @@ class StudioPresenter:
         self._on_chatgpt_signin = on_chatgpt_signin
         self._on_chatgpt_disconnect = on_chatgpt_disconnect
         self._on_appearance_changed = on_appearance_changed
+        self._on_custom_model_changed = on_custom_model_changed
         self._voice_service = voice_service
         self._permission_manager = permission_manager
 
@@ -135,6 +137,11 @@ class StudioPresenter:
             return "Gemini API" if cloud_enabled else "Gemini (Paid off)"
         if provider_id == "openai":
             return "OpenAI API" if cloud_enabled else "OpenAI (Paid off)"
+        if provider_id == "custom":
+            settings = self._get_settings()
+            if is_loopback_url(settings.custom_model_url):
+                return "Custom (Local)"
+            return "Custom Model"
         return provider_id
 
     def snapshot(self) -> dict[str, Any]:
@@ -176,6 +183,10 @@ class StudioPresenter:
                 "provider": settings.provider,
                 "providerLabel": self._provider_label(settings.provider, perms.cloud_enabled),
                 "providers": providers_payload,
+                "customModel": {
+                    "url": settings.custom_model_url,
+                    "modelName": settings.custom_model_name,
+                },
                 "assistantState": state.value,
                 "permissions": {
                     "microphoneMuted": muted,
@@ -409,7 +420,7 @@ class StudioPresenter:
         self.bump_revision()
 
     def save_api_key(self, secret_name: str, value: str) -> str:
-        if secret_name not in ("gemini_api_key", "openai_api_key"):
+        if secret_name not in ("gemini_api_key", "openai_api_key", "custom_api_key"):
             raise ValueError("Unsupported secret key name")
         if not value.strip():
             raise ValueError("API key cannot be empty")
@@ -459,17 +470,36 @@ class StudioPresenter:
 
     def update_general_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         settings = self._get_settings()
-        allowed_keys = {"owner", "language"}
-        updates = {k: v for k, v in payload.items() if k in allowed_keys}
+        mapping = {
+            "owner": "owner",
+            "language": "language",
+            "customModelUrl": "custom_model_url",
+            "customModelName": "custom_model_name",
+        }
+        updates = {mapping[k]: v for k, v in payload.items() if k in mapping}
         if not updates:
-            return {"owner": settings.owner, "language": settings.language}
+            return {
+                "owner": settings.owner,
+                "language": settings.language,
+                "customModelUrl": settings.custom_model_url,
+                "customModelName": settings.custom_model_name,
+            }
         updated = settings.model_copy(update=updates)
         self._settings_store.save(updated)
         self._update_settings(updated)
+        if self._on_custom_model_changed is not None and (
+            "custom_model_url" in updates or "custom_model_name" in updates
+        ):
+            self._on_custom_model_changed(updated.custom_model_url, updated.custom_model_name)
         if self._voice_service is not None:
             self._voice_service.apply_settings(updated)
         self.bump_revision()
-        return {"owner": updated.owner, "language": updated.language}
+        return {
+            "owner": updated.owner,
+            "language": updated.language,
+            "customModelUrl": updated.custom_model_url,
+            "customModelName": updated.custom_model_name,
+        }
 
     def update_voice_settings(self, payload: dict[str, Any]) -> dict[str, Any]:
         settings = self._get_settings()

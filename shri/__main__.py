@@ -25,6 +25,7 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
 
     from shri.config.settings import AppearanceSettings, Settings
     from shri.core.models import RequestOrigin, UserRequest
+    from shri.providers.custom import CustomOpenAiProvider
     from shri.providers.gemini import GeminiApiProvider
     from shri.providers.openai_api import OpenAiApiProvider
     from shri.ui.main_window import MainWindow
@@ -72,9 +73,9 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
         ctx.settings = ctx.settings.model_copy(update={"paid_api_enabled": enabled})
         ctx.settings_store.save(ctx.settings)
         # Update registered paid providers' enabled flag
-        for pid in ("gemini", "openai"):
+        for pid in ("gemini", "openai", "custom"):
             prov = ctx.provider_registry.get(pid)
-            if isinstance(prov, (GeminiApiProvider, OpenAiApiProvider)):
+            if isinstance(prov, (GeminiApiProvider, OpenAiApiProvider, CustomOpenAiProvider)):
                 prov.set_paid_api_enabled(enabled)
         ctx.controller.update_permissions(cloud_enabled=enabled)
         _refresh_window()
@@ -271,6 +272,11 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
     dist_dir = resolve_frontend_dist_dir()
     studio_available = (dist_dir / "index.html").exists()
 
+    def _update_custom_model(url: str, model_name: str) -> None:
+        prov = ctx.provider_registry.get("custom")
+        if isinstance(prov, CustomOpenAiProvider):
+            prov.configure(base_url=url, model_name=model_name)
+
     if use_classic or not studio_available:
         window = _build_classic_window()
     else:
@@ -293,6 +299,7 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
             on_chatgpt_signin=chatgpt_signin,
             on_chatgpt_disconnect=chatgpt_disconnect,
             on_appearance_changed=sync_floating_widget,
+            on_custom_model_changed=_update_custom_model,
             voice_service=ctx.voice_service,
             permission_manager=ctx.permission_manager,
             initial_oauth_status=oauth_status_str,
