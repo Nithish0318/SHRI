@@ -29,6 +29,7 @@ class ActionStatus(StrEnum):
     CANCELLED = "cancelled"
     SUBMITTED = "submitted"
     VERIFIED = "verified"
+    AMBIGUOUS = "ambiguous"
     UNKNOWN = "unknown"
     FAILED = "failed"
 
@@ -115,3 +116,6 @@ class ActionResult:
     status: ActionStatus
     evidence: str
     summary: str
+    error_code: str = ""
+    retry_safe: bool = False
+    data: dict[str, object] = field(default_factory=dict)

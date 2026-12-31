@@ -139,6 +139,7 @@ class IntelligenceRouter:
         completed = False
         full_text = ""
         failed: ProviderFailedEvent | None = None
+        self._usage.record_outbound_call()
         async for event in provider.stream_reply(req):
             if isinstance(event, ProviderCompletedEvent):
                 completed = True

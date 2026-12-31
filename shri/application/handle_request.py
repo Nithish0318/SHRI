@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from shri.application.execute_tool import ToolExecutor
 from shri.core.apps import Application, key, launch_query
+from shri.core.context import ShortLivedContext
 from shri.core.errors import ShriError
 from shri.core.models import ActionResult, ActionStatus, RequestOrigin, UserRequest
 from shri.core.ports import Clock, NoteRepository, ReminderRepository, SystemClock
@@ -77,6 +78,7 @@ class RequestHandler:
         self._clock = clock or SystemClock()
         self._app_lookup = app_lookup
         self._choices: dict[RequestOrigin, tuple[float, list[Application]]] = {}
+        self.context = ShortLivedContext()
 
     def invoke(
         self,
@@ -110,6 +112,19 @@ class RequestHandler:
                 True,
                 needs_clarification=True,
             )
+        if result.status in (ActionStatus.VERIFIED, ActionStatus.SUBMITTED):
+            if name == "launch_app":
+                app_label = str(args.get("app_id", ""))
+                self.context.record_app(app_label, app_label)
+            elif name == "window_control" and args.get("action") != "list":
+                title = str(args.get("title_substring", ""))
+                if args.get("action") == "close":
+                    if self.context.last_window == title:
+                        self.context.last_window = None
+                else:
+                    self.context.record_window(title)
+            elif name == "youtube_play":
+                self.context.record_tab(f"youtube:{args.get('query', '')}")
         return CommandResponse.action(result)
 
     def handle(
@@ -120,6 +135,18 @@ class RequestHandler:
         allow_ambiguous_clarification: bool = True,
         defer_desktop: bool = False,
     ) -> CommandResponse:
+        if request.origin in (
+            RequestOrigin.WEB_CONTENT,
+            RequestOrigin.OCR_TEXT,
+            RequestOrigin.SCREEN_CONTENT,
+        ):
+            return CommandResponse(
+                request_id=request.request_id,
+                reply_text="Untrusted screen/web content cannot trigger actions.",
+                kind=ResponseKind.ACTION_ERROR,
+                handled_locally=True,
+            )
+
         if request.cancellation.is_cancelled:
             return CommandResponse(
                 request_id=request.request_id,
@@ -130,7 +157,65 @@ class RequestHandler:
 
         raw = request.text.strip()
         lower = raw.lower()
+        lower_clean = lower.strip(" .?!,")
         is_explicit_user = request.origin in (RequestOrigin.TYPED, RequestOrigin.SPOKEN)
+
+        # Non-execution guards: questions ("how do I...") and negations ("... pannadha", "don't ...")
+        if re.match(r"^(?:how\s+(?:do|can|to)\s+|what\s+happens\s+if\s+|eppadi\s+)", lower_clean):
+            return CommandResponse(
+                request_id=request.request_id,
+                reply_text="That looks like a question rather than an action; no tool was executed.",
+                handled_locally=True,
+            )
+        if re.search(
+            r"\b(?:pannadha|pannaadha|vendam|vendaam|don't|do\s+not|never)\b", lower_clean
+        ):
+            return CommandResponse(
+                request_id=request.request_id,
+                reply_text="Okay, I won't run that action.",
+                handled_locally=True,
+            )
+
+        # Compound commands (e.g. "Calculator open pannu and time enna?")
+        if (
+            not lower_clean.startswith(("note ", "remind "))
+            and re.search(r"\s+(?:and|apram|then)\s+", raw, re.I)
+            and "youtube" not in lower_clean
+        ):
+            parts = [
+                p.strip()
+                for p in re.split(r"\s+(?:and|apram|then)\s+", raw, flags=re.I)
+                if p.strip()
+            ]
+            if len(parts) > 1:
+                replies: list[str] = []
+                last_kind = ResponseKind.ACTION_SUCCESS
+                for idx, part in enumerate(parts):
+                    sub_req = UserRequest(
+                        request_id=f"{request.request_id}:part{idx}",
+                        origin=request.origin,
+                        text=part,
+                        locale=request.locale,
+                        cancellation=request.cancellation,
+                    )
+                    sub_resp = self.handle(
+                        sub_req,
+                        approval_callback=approval_callback,
+                        allow_ambiguous_clarification=allow_ambiguous_clarification,
+                        defer_desktop=defer_desktop,
+                    )
+                    if sub_resp.deferred:
+                        return sub_resp
+                    replies.append(sub_resp.reply_text)
+                    last_kind = sub_resp.kind
+                    if not sub_resp.handled_locally or sub_resp.kind == ResponseKind.ACTION_ERROR:
+                        break
+                return CommandResponse(
+                    request_id=request.request_id,
+                    reply_text=" | ".join(replies),
+                    handled_locally=True,
+                    kind=last_kind,
+                )
 
         # The UIA provider may itself need the Qt event loop to service a request.
         if defer_desktop and (
@@ -177,7 +262,7 @@ class RequestHandler:
                 handled_locally=True,
             )
 
-        if lower in {"help", "udavi", "commands", "?"}:
+        if lower_clean in {"help", "udavi", "commands", "?"}:
             return CommandResponse(
                 request_id=request.request_id,
                 reply_text=(
@@ -188,7 +273,7 @@ class RequestHandler:
                 handled_locally=True,
             )
 
-        if lower in {
+        if lower_clean in {
             "time",
             "neram",
             "what time is it",
@@ -208,7 +293,7 @@ class RequestHandler:
                 handled_locally=True,
             )
 
-        if lower in {"status", "system status", "check battery", "cpu", "ram"}:
+        if lower_clean in {"status", "system status", "check battery", "cpu", "ram"}:
             res = self._tool_executor.execute_request(
                 request_id=request.request_id,
                 source=request.origin.value,
@@ -223,14 +308,25 @@ class RequestHandler:
         command = re.sub(
             r"^(?:(?:could|can|would) you |please |தயவுசெய்து )+", "", raw.strip(" .?!"), flags=re.I
         )
+        # Normalize common ASR error ("paly" -> "play")
+        command = re.sub(r"\bpaly\b", "play", command, flags=re.I)
         command = re.sub(
             r"^(?:youtube|யூடியூப்|யூடியூபில்)(?:ல்|இல்|ல| la)?\s+", "", command, flags=re.I
         )
-        command = re.sub(r"\s+(?:on |in )?(?:youtube|யூடியூப்)(?:ல்|இல்|ல)?$", "", command, flags=re.I)
+        command = re.sub(
+            r"\s+(?:on |in )?(?:youtube|யூடியூப்)(?:ல்|இல்|ல)?(?=\s|$)", "", command, flags=re.I
+        )
         command = re.sub(r"\s+(?:pannu(?:nga)?|செய்|பண்ணு)$", "", command, flags=re.I)
         if command.lower() in {"pause", "resume", "play", "நிறுத்து", "தொடரு"}:
             action = "pause" if command.lower() in {"pause", "நிறுத்து"} else "play"
             return self.invoke(request, "media_control", {"action": action}, approval_callback)
+        if command.lower() in {"first video", "first one", "play first video", "play first one"}:
+            return self.invoke(
+                request,
+                "youtube_play",
+                {"query": self.context.last_tab or "video", "first": True},
+                approval_callback,
+            )
         match = re.fullmatch(r"play (.+)|(.+?) (?:play|போடு|இயக்கு|ப்ளே)", command, re.I)
         if match and command.lower() != "play music":
             if defer_desktop:
@@ -506,15 +602,33 @@ class RequestHandler:
         return None
 
     def _match_volume_control(self, lower: str) -> dict[str, object] | None:
-        if lower in {"increase volume", "volume up", "turn up volume", "louder"}:
+        clean = lower.strip(" .?!")
+        if clean in {
+            "increase volume",
+            "volume up",
+            "turn up volume",
+            "louder",
+            "volume konjam athigam pannu",
+            "volume athigam pannu",
+            "volume increase pannu",
+        }:
             return {"action": "up"}
-        if lower in {"decrease volume", "volume down", "turn down volume", "quieter"}:
+        if clean in {
+            "decrease volume",
+            "volume down",
+            "turn down volume",
+            "quieter",
+            "volume konjam kammi pannu",
+            "volume kammi pannu",
+            "konjam kammi pannu",
+            "volume decrease pannu",
+        }:
             return {"action": "down"}
-        if lower in {"mute", "mute volume"}:
+        if clean in {"mute", "mute volume", "volume mute pannu"}:
             return {"action": "mute"}
-        if lower in {"unmute", "unmute volume"}:
+        if clean in {"unmute", "unmute volume", "volume unmute pannu"}:
             return {"action": "unmute"}
-        m = re.match(r"^set\s+volume(?:\s+to)?\s+(\d{1,3})%?$", lower)
+        m = re.match(r"^set\s+volume(?:\s+to)?\s+(\d{1,3})%?$", clean)
         if m:
             lvl = max(0, min(100, int(m.group(1))))
             return {"action": "set", "level": lvl}
@@ -542,13 +656,51 @@ class RequestHandler:
         return None
 
     def _match_window_control(self, raw: str, lower: str) -> dict[str, object] | None:
-        for action in ("minimize", "maximize", "focus", "close"):
-            m = re.match(rf"^{action}\s+(?:window\s+)?(.+)$", raw, re.I)
+        clean = raw.strip(" .?!")
+        clean_lower = clean.lower()
+        if clean_lower in {"list windows", "open windows", "windows list"}:
+            return {"title_substring": "", "action": "list"}
+
+        # English prefix form: "minimize calculator", "restore chrome", "close window notepad"
+        for action in ("minimize", "maximize", "restore", "focus", "close"):
+            m = re.match(rf"^{action}\s+(?:window\s+)?(.+)$", clean, re.I)
             if m:
                 target = m.group(1).strip()
                 if target:
+                    if target.lower() in {"it", "that", "that window", "this window"}:
+                        resolved = self.context.resolve_window_target()
+                        if resolved:
+                            target = resolved
                     return {"title_substring": target, "action": action}
-        m = re.match(r"^switch\s+to\s+(.+)$", raw, re.I)
+
+        # Tanglish / suffix form: "Andha window minimize pannu", "adha minimize pannu", "Calculator minimize pannu"
+        m_tan = re.match(
+            r"^(?P<target>.+?)\s+(?P<action>minimize|maximize|restore|focus|close)"
+            r"(?:\s+(?:pannu(?:nga)?|செய்|பண்ணு))?$",
+            clean,
+            re.I,
+        )
+        if m_tan:
+            target = m_tan.group("target").strip()
+            action = m_tan.group("action").lower()
+            if target.lower() in {
+                "andha window",
+                "adha",
+                "adhu",
+                "andha",
+                "indha window",
+                "idha",
+                "it",
+                "that",
+            }:
+                resolved = self.context.resolve_window_target()
+                if resolved:
+                    target = resolved
+                else:
+                    return None
+            return {"title_substring": target, "action": action}
+
+        m = re.match(r"^switch\s+to\s+(.+)$", clean, re.I)
         if m:
             return {"title_substring": m.group(1).strip(), "action": "focus"}
         return None

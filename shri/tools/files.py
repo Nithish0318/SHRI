@@ -121,6 +121,62 @@ class SafeFileManager:
         self.journal.append(entry)
         return entry
 
+    def rename_file(self, src_path: Path, new_name: str) -> FileJournalEntry:
+        src = self._resolve_approved(src_path)
+        if "/" in new_name or "\\" in new_name:
+            raise ShriError(ErrorCode.VALIDATION_FAILED, "Rename target must be a filename.")
+        dst = self._resolve_approved(src.parent / new_name)
+        if not src.exists():
+            raise ShriError(ErrorCode.NOT_FOUND, f"Source not found: {src.name}")
+        if dst.exists():
+            raise ShriError(ErrorCode.VALIDATION_FAILED, f"Collision: {dst.name} already exists.")
+        shutil.move(str(src), str(dst))
+        entry = FileJournalEntry(op="rename", src=src, dst=dst, dst_hash_after=file_sha256(dst))
+        self.journal.append(entry)
+        return entry
+
+    def organize_folder(
+        self, folder_path: Path, *, dry_run: bool = False
+    ) -> tuple[list[tuple[Path, Path]], list[str]]:
+        """Organize files in folder_path by extension category, skipping collisions."""
+        folder = self._resolve_approved(folder_path)
+        if not folder.is_dir():
+            raise ShriError(ErrorCode.NOT_FOUND, f"Folder not found: {folder.name}")
+        category_map = {
+            ".pdf": "Documents",
+            ".docx": "Documents",
+            ".doc": "Documents",
+            ".txt": "Documents",
+            ".md": "Documents",
+            ".xlsx": "Spreadsheets",
+            ".xls": "Spreadsheets",
+            ".csv": "Spreadsheets",
+            ".png": "Images",
+            ".jpg": "Images",
+            ".jpeg": "Images",
+            ".webp": "Images",
+            ".mp3": "Audio",
+            ".wav": "Audio",
+            ".mp4": "Video",
+        }
+        planned: list[tuple[Path, Path]] = []
+        skipped: list[str] = []
+        for item in sorted(folder.iterdir(), key=lambda p: p.name.casefold()):
+            if item.is_dir() or item.is_symlink():
+                continue
+            bucket = category_map.get(item.suffix.lower(), "Other")
+            dst = folder / bucket / item.name
+            if dst.exists():
+                skipped.append(f"collision:{item.name}")
+                continue
+            planned.append((item, dst))
+            if not dry_run:
+                try:
+                    self.move_file(item, dst)
+                except ShriError as exc:
+                    skipped.append(f"error:{item.name}:{exc.code}")
+        return planned, skipped
+
     def undo_last_batch(self) -> tuple[int, list[str]]:
         """Undo journaled operations in reverse order after checking for intervening edits."""
         undone = 0
@@ -247,5 +303,74 @@ def build_copy_file_tool(
         category="file_copy",
         timeout_seconds=10.0,
         preview=_preview,
+        execute=_execute,
+    )
+
+
+class OrganizeFolderArgs(StrictToolArgs):
+    """Arguments for reversibly organizing an approved folder."""
+
+    folder: str = Field(min_length=1, max_length=512)
+    dry_run: bool = False
+
+
+class UndoFileOpsArgs(StrictToolArgs):
+    """Arguments for undoing the last journaled file batch."""
+
+    confirm: bool = True
+
+
+def build_organize_folder_tool(
+    get_approved_roots: Callable[[], list[Path]],
+    shared_manager: SafeFileManager | None = None,
+) -> ToolSpec:
+    mgr = shared_manager or SafeFileManager(approved_roots=get_approved_roots())
+
+    def _preview(args: StrictToolArgs) -> str:
+        assert isinstance(args, OrganizeFolderArgs)
+        mgr.approved_roots = get_approved_roots()
+        planned, skipped = mgr.organize_folder(Path(args.folder), dry_run=True)
+        return f"Organize '{args.folder}': {len(planned)} moves, {len(skipped)} skipped."
+
+    def _execute(args: StrictToolArgs) -> tuple[ActionStatus, str, str]:
+        assert isinstance(args, OrganizeFolderArgs)
+        mgr.approved_roots = get_approved_roots()
+        planned, skipped = mgr.organize_folder(Path(args.folder), dry_run=args.dry_run)
+        return (
+            ActionStatus.VERIFIED,
+            f"moved={len(planned)};skipped={len(skipped)}",
+            f"Organized '{Path(args.folder).name}': {len(planned)} moved, {len(skipped)} skipped.",
+        )
+
+    return ToolSpec(
+        name="organize_folder",
+        description="Reversibly organize files in an approved folder by type.",
+        args_model=OrganizeFolderArgs,
+        risk=RiskLevel.MEDIUM_RISK,
+        category="file_organize",
+        timeout_seconds=15.0,
+        preview=_preview,
+        execute=_execute,
+    )
+
+
+def build_undo_file_ops_tool(shared_manager: SafeFileManager) -> ToolSpec:
+    def _execute(args: StrictToolArgs) -> tuple[ActionStatus, str, str]:
+        assert isinstance(args, UndoFileOpsArgs)
+        undone, skipped = shared_manager.undo_last_batch()
+        return (
+            ActionStatus.VERIFIED,
+            f"undone={undone};skipped={len(skipped)}",
+            f"Undid {undone} file operations ({len(skipped)} skipped).",
+        )
+
+    return ToolSpec(
+        name="undo_file_ops",
+        description="Undo the last journaled file operation batch.",
+        args_model=UndoFileOpsArgs,
+        risk=RiskLevel.MEDIUM_RISK,
+        category="file_undo",
+        timeout_seconds=15.0,
+        preview=lambda _a: "Undo last file operation batch",
         execute=_execute,
     )

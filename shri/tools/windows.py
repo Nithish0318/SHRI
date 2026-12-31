@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from shri.core.models import ActionStatus
 from shri.security.policy import RiskLevel
@@ -56,9 +56,15 @@ class OpenBrowserUrlArgs(StrictToolArgs):
 class WindowControlArgs(StrictToolArgs):
     """Arguments for controlling an existing approved window."""
 
-    title_substring: str = Field(min_length=1, max_length=120)
-    action: Literal["focus", "minimize", "maximize", "close"]
+    title_substring: str = Field(default="", max_length=120)
+    action: Literal["focus", "minimize", "maximize", "restore", "close", "list"]
     has_unsaved_work: bool = False
+
+    @model_validator(mode="after")
+    def validate_title(self) -> WindowControlArgs:
+        if self.action != "list" and not self.title_substring.strip():
+            raise ValueError("title_substring is required for window actions other than list")
+        return self
 
 
 class VolumeControlArgs(StrictToolArgs):

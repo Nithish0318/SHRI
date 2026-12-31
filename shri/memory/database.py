@@ -126,9 +126,30 @@ def _migrate_0002_memory_and_usage(conn: sqlite3.Connection) -> None:
         conn.execute(stmt)
 
 
+def _migrate_0003_workflows(conn: sqlite3.Connection) -> None:
+    """Create table for saved parameterized workflow templates (no approvals/secrets)."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS workflows (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            app_identity TEXT NOT NULL DEFAULT '',
+            compatible_version TEXT NOT NULL DEFAULT '',
+            parameters_json TEXT NOT NULL DEFAULT '[]',
+            steps_json TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            invalidated_reason TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        """
+    )
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(version=1, name="0001_initial", upgrade=_migrate_0001_initial),
     Migration(version=2, name="0002_memory_and_usage", upgrade=_migrate_0002_memory_and_usage),
+    Migration(version=3, name="0003_workflows", upgrade=_migrate_0003_workflows),
 )
 
 

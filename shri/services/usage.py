@@ -30,12 +30,24 @@ class BudgetStatus:
 
 
 class UsageTracker:
-    """Tracks estimated usage and enforces 80% warn / 100% block on paid providers."""
+    """Tracks estimated usage, outbound model call counts, and enforces 80% warn / 100% block."""
 
     def __init__(self, monthly_budget_usd: float = 5.0) -> None:
         self._limit_usd = max(0.0, monthly_budget_usd)
         self._lock = threading.Lock()
         self._records: list[UsageRecord] = []
+        self._outbound_calls: int = 0
+
+    def record_outbound_call(self) -> int:
+        """Increment and return total outbound model transport calls."""
+        with self._lock:
+            self._outbound_calls += 1
+            return self._outbound_calls
+
+    @property
+    def outbound_call_count(self) -> int:
+        with self._lock:
+            return self._outbound_calls
 
     def record(self, entry: UsageRecord) -> None:
         with self._lock:

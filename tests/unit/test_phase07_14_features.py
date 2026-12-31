@@ -213,12 +213,12 @@ def test_task_plan_limits_cancel_and_checkpoint_resume() -> None:
         )
     )
 
-    # Max 8 steps enforced
+    # Max 12 steps enforced
     with pytest.raises(ShriError):
         TaskPlan(
             plan_id="too-big",
             steps=[
-                TaskStep(step_id=f"s{i}", tool_name="system_status", raw_args={}) for i in range(9)
+                TaskStep(step_id=f"s{i}", tool_name="system_status", raw_args={}) for i in range(13)
             ],
         )
 

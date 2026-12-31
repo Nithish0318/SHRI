@@ -147,7 +147,7 @@ def _evaluate_open_browser_url(args: dict[str, object], _target: str) -> PolicyE
 def _evaluate_window_control(args: dict[str, object], _target: str) -> PolicyEvaluation:
     action = str(args.get("action", "")).strip().lower()
     title = str(args.get("title_substring", "")).strip() or "window"
-    if action in {"focus", "minimize", "maximize"}:
+    if action in {"focus", "minimize", "maximize", "restore", "list"}:
         return PolicyEvaluation(
             risk=RiskLevel.LOW_RISK,
             scope_key=f"window_control:{action}",
@@ -568,6 +568,105 @@ def create_default_policy_registry(
             category=PermissionCategory.COMMUNICATION_AND_EXTERNAL,
             default_risk=RiskLevel.HIGH_RISK,
             disabled_by_policy=True,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="ui_inspect",
+            display_name="Inspect Window Controls",
+            description="Inspect UI Automation control names and roles in a selected window.",
+            category=PermissionCategory.CLIPBOARD_AND_SCREEN,
+            default_risk=RiskLevel.MEDIUM_RISK,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="ui_invoke",
+            display_name="Invoke UI Control",
+            description="Invoke a verified semantic UI control inside a selected window.",
+            category=PermissionCategory.SYSTEM_AND_WINDOWS,
+            default_risk=RiskLevel.MEDIUM_RISK,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="ui_type",
+            display_name="Type Text into Verified Field",
+            description="Type literal text into a verified non-terminal, non-credential field.",
+            category=PermissionCategory.SYSTEM_AND_WINDOWS,
+            default_risk=RiskLevel.MEDIUM_RISK,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="organize_folder",
+            display_name="Organize Approved Folder",
+            description="Reversibly organize files in an approved folder with collision checks.",
+            category=PermissionCategory.FILES_AND_STORAGE,
+            default_risk=RiskLevel.MEDIUM_RISK,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="undo_file_ops",
+            display_name="Undo File Operations",
+            description="Revert the last journaled file batch if destinations are unchanged.",
+            category=PermissionCategory.FILES_AND_STORAGE,
+            default_risk=RiskLevel.MEDIUM_RISK,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="spreadsheet_analyze",
+            display_name="Analyze Local Spreadsheet",
+            description="Read and verify totals/formulas in a local spreadsheet copy.",
+            category=PermissionCategory.FILES_AND_STORAGE,
+            default_risk=RiskLevel.LOW_RISK,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="tally_status",
+            display_name="TallyPrime Health & Active Company",
+            description="Check configured local TallyPrime XML endpoint and active company.",
+            category=PermissionCategory.APPS_AND_WEB,
+            default_risk=RiskLevel.LOW_RISK,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="tally_lookup",
+            display_name="TallyPrime Ledger & Group Lookup",
+            description="Query groups, ledgers, and balances from local TallyPrime XML.",
+            category=PermissionCategory.APPS_AND_WEB,
+            default_risk=RiskLevel.LOW_RISK,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="tally_create_ledger_draft",
+            display_name="TallyPrime Ledger Draft",
+            description="Validate and preview a TallyPrime ledger creation draft without posting.",
+            category=PermissionCategory.APPS_AND_WEB,
+            default_risk=RiskLevel.MEDIUM_RISK,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="tally_submit_ledger",
+            display_name="TallyPrime Submit Ledger",
+            description="Post a validated ledger creation to the configured local TallyPrime.",
+            category=PermissionCategory.COMMUNICATION_AND_EXTERNAL,
+            default_risk=RiskLevel.HIGH_RISK,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="prepare_draft",
+            display_name="Prepare Communication Draft",
+            description="Prepare an email or message draft for user review without sending.",
+            category=PermissionCategory.COMMUNICATION_AND_EXTERNAL,
+            default_risk=RiskLevel.MEDIUM_RISK,
         )
     )
 

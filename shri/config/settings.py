@@ -87,6 +87,8 @@ class Settings(BaseModel):
     save_chat_history: bool = False
     approved_folders: list[str] = Field(default_factory=list)
     launch_at_login: bool = False
+    tally_enabled: bool = False
+    tally_endpoint: str = "http://127.0.0.1:9000"
     appearance: AppearanceSettings = Field(default_factory=AppearanceSettings)
 
     @field_validator("timezone")

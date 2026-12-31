@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 from typing import Literal
@@ -121,6 +122,13 @@ def window_action(title: str, action: str, app: Application | None = None) -> Ou
     from pywinauto import Desktop
 
     entries = windows()
+    if action == "list":
+        titles = [f"- {w[1]}" for w in entries[:25]]
+        return (
+            ActionStatus.VERIFIED,
+            f"windows={len(entries)}",
+            "Open windows:\n" + ("\n".join(titles) if titles else "(none)"),
+        )
     candidates = [w for w in entries if owns(app, w[2])] if app else []
     if not candidates:
         candidates = [w for w in entries if title.casefold() in w[1].casefold()]
@@ -136,6 +144,9 @@ def window_action(title: str, action: str, app: Application | None = None) -> Ou
     hwnd = candidates[0][0]
     if action == "focus":
         ok = focus(hwnd)
+    elif action == "restore":
+        win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        ok = not bool(win32gui.IsIconic(hwnd))
     elif action == "close":
         Desktop(backend="win32").window(handle=hwnd).close()
         ok = not win32gui.IsWindow(hwnd)
@@ -223,3 +234,258 @@ DESKTOP_TOOL = ToolSpec(
     lambda args: "Desktop: " + str(args.model_dump()),
     desktop_action,
 )
+
+
+_BLOCKED_TYPING_PROCESSES: frozenset[str] = frozenset(
+    {
+        "cmd.exe",
+        "powershell.exe",
+        "pwsh.exe",
+        "windowsterminal.exe",
+        "wt.exe",
+        "conhost.exe",
+        "credentialuibroker.exe",
+        "consent.exe",
+        "lockapp.exe",
+    }
+)
+
+
+def default_foreground_info() -> tuple[int, str, str]:
+    """Return (hwnd, title, process_exe_name) for the current foreground window."""
+    try:
+        import psutil
+        import win32gui
+        import win32process
+
+        hwnd = int(win32gui.GetForegroundWindow())
+        if not hwnd:
+            return 0, "", ""
+        title = win32gui.GetWindowText(hwnd) or ""
+        pid = win32process.GetWindowThreadProcessId(hwnd)[1]
+        proc_name = Path(psutil.Process(pid).exe()).name.lower() if pid else ""
+        return hwnd, title, proc_name
+    except Exception:
+        return 0, "", ""
+
+
+class UiInspectArgs(StrictToolArgs):
+    title_substring: str = Field(min_length=1, max_length=120)
+    limit: int = Field(default=30, ge=1, le=80)
+
+
+class UiInvokeArgs(StrictToolArgs):
+    title_substring: str = Field(min_length=1, max_length=120)
+    control_name: str = Field(min_length=1, max_length=120)
+    control_type: str = Field(default="", max_length=60)
+
+
+class UiTypeArgs(StrictToolArgs):
+    title_substring: str = Field(min_length=1, max_length=120)
+    text: str = Field(min_length=1, max_length=2000)
+    expected_hwnd: int | None = None
+    control_name: str = Field(default="", max_length=120)
+
+
+def _default_ui_inspect(title_substring: str, limit: int) -> Outcome:
+    from pywinauto import Desktop
+
+    matches = [w for w in windows() if title_substring.casefold() in w[1].casefold()]
+    if len(matches) != 1:
+        return (
+            ActionStatus.FAILED,
+            "window_not_unique",
+            "Specify one visible window to inspect.",
+        )
+    window = Desktop(backend="uia").window(handle=matches[0][0])
+    items: list[str] = []
+    for ctrl in window.descendants():
+        with suppress(Exception):
+            name = (ctrl.element_info.name or "").strip()
+            ctype = (ctrl.element_info.control_type or "").strip()
+            if name and ctrl.is_visible():
+                items.append(f"{ctype}: {name}")
+                if len(items) >= limit:
+                    break
+    if not items:
+        return (
+            ActionStatus.FAILED,
+            "unsupported_ui",
+            f"No usable semantic controls exposed for '{matches[0][1]}'.",
+        )
+    return ActionStatus.VERIFIED, f"controls={len(items)}", "\n".join(items)
+
+
+def _default_ui_invoke(title_substring: str, control_name: str, control_type: str) -> Outcome:
+    from pywinauto import Desktop
+
+    matches = [w for w in windows() if title_substring.casefold() in w[1].casefold()]
+    if len(matches) != 1:
+        return ActionStatus.FAILED, "window_not_unique", "Specify one visible window."
+    window = Desktop(backend="uia").window(handle=matches[0][0])
+    found = []
+    for ctrl in window.descendants():
+        with suppress(Exception):
+            name = (ctrl.element_info.name or "").strip()
+            ctype = (ctrl.element_info.control_type or "").strip()
+            if (
+                name.casefold() == control_name.casefold()
+                and ctrl.is_visible()
+                and ctrl.is_enabled()
+            ):
+                if not control_type or ctype.casefold() == control_type.casefold():
+                    found.append(ctrl)
+    if len(found) != 1:
+        return (
+            ActionStatus.FAILED,
+            "control_not_unique" if found else "unsupported_ui",
+            f"Could not uniquely resolve control '{control_name}'.",
+        )
+    target_ctrl = found[0]
+    with suppress(Exception):
+        target_ctrl.invoke()
+        return ActionStatus.VERIFIED, "uia_invoke", f"Invoked '{control_name}'."
+    with suppress(Exception):
+        target_ctrl.toggle()
+        return ActionStatus.VERIFIED, "uia_toggle", f"Toggled '{control_name}'."
+    return ActionStatus.FAILED, "invoke_failed", f"Control '{control_name}' did not respond."
+
+
+def _default_send_text_chunk(chunk: str) -> bool:
+    try:
+        from pywinauto.keyboard import send_keys
+
+        # Escape pywinauto special characters so literal text is typed safely.
+        escaped = (
+            chunk.replace("{", "{{}")
+            .replace("}", "{}}")
+            .replace("+", "{+}")
+            .replace("^", "{^}")
+            .replace("%", "{%}")
+            .replace("~", "{~}")
+            .replace("(", "{(}")
+            .replace(")", "{)}")
+        )
+        send_keys(escaped, with_spaces=True, pause=0.0)
+        return True
+    except Exception:
+        return False
+
+
+def build_ui_inspect_tool(
+    inspector: Callable[[str, int], Outcome] | None = None,
+) -> ToolSpec:
+    fn = inspector or _default_ui_inspect
+
+    def _execute(args: StrictToolArgs) -> Outcome:
+        assert isinstance(args, UiInspectArgs)
+        return fn(args.title_substring, args.limit)
+
+    return ToolSpec(
+        name="ui_inspect",
+        description="Inspect semantic UI Automation controls in a selected window.",
+        args_model=UiInspectArgs,
+        risk=RiskLevel.MEDIUM_RISK,
+        category="ui_automation",
+        timeout_seconds=10.0,
+        preview=lambda a: (
+            f"Inspect controls in '{a.title_substring}'"
+            if isinstance(a, UiInspectArgs)
+            else "Inspect UI"
+        ),
+        execute=_execute,
+    )
+
+
+def build_ui_invoke_tool(
+    invoker: Callable[[str, str, str], Outcome] | None = None,
+) -> ToolSpec:
+    fn = invoker or _default_ui_invoke
+
+    def _execute(args: StrictToolArgs) -> Outcome:
+        assert isinstance(args, UiInvokeArgs)
+        return fn(args.title_substring, args.control_name, args.control_type)
+
+    return ToolSpec(
+        name="ui_invoke",
+        description="Invoke or toggle a named UI control in a selected window.",
+        args_model=UiInvokeArgs,
+        risk=RiskLevel.MEDIUM_RISK,
+        category="ui_automation",
+        timeout_seconds=10.0,
+        preview=lambda a: (
+            f"Invoke '{a.control_name}' in '{a.title_substring}'"
+            if isinstance(a, UiInvokeArgs)
+            else "Invoke UI"
+        ),
+        execute=_execute,
+    )
+
+
+def build_ui_type_tool(
+    foreground_checker: Callable[[], tuple[int, str, str]] | None = None,
+    chunk_sender: Callable[[str], bool] | None = None,
+    chunk_size: int = 16,
+) -> ToolSpec:
+    """Create a foreground-guarded literal text typing tool (aborts on focus change)."""
+    check_fg = foreground_checker or default_foreground_info
+    send_chunk = chunk_sender or _default_send_text_chunk
+
+    def _execute(args: StrictToolArgs) -> Outcome:
+        assert isinstance(args, UiTypeArgs)
+        hwnd, title, proc = check_fg()
+        if not hwnd or not title:
+            return ActionStatus.FAILED, "no_foreground", "No verified foreground window."
+        if proc.lower() in _BLOCKED_TYPING_PROCESSES:
+            return (
+                ActionStatus.DENIED,
+                "blocked_foreground_process",
+                f"Refused to type into protected/terminal window ({proc}).",
+            )
+        if args.expected_hwnd is not None and hwnd != args.expected_hwnd:
+            return (
+                ActionStatus.FAILED,
+                "foreground_changed",
+                "Input aborted: foreground window changed before typing.",
+            )
+        if args.title_substring.casefold() not in title.casefold():
+            return (
+                ActionStatus.FAILED,
+                "foreground_mismatch",
+                f"Input aborted: active window '{title}' does not match '{args.title_substring}'.",
+            )
+        expected_hwnd = args.expected_hwnd if args.expected_hwnd is not None else hwnd
+        typed_chars = 0
+        text = args.text
+        for i in range(0, len(text), max(1, chunk_size)):
+            cur_hwnd, cur_title, cur_proc = check_fg()
+            if (
+                cur_hwnd != expected_hwnd
+                or cur_proc.lower() in _BLOCKED_TYPING_PROCESSES
+                or args.title_substring.casefold() not in cur_title.casefold()
+            ):
+                return (
+                    ActionStatus.FAILED,
+                    "foreground_changed",
+                    f"Input aborted after {typed_chars} chars: foreground window changed.",
+                )
+            chunk = text[i : i + max(1, chunk_size)]
+            if not send_chunk(chunk):
+                return ActionStatus.FAILED, "type_failed", "Failed to send text to control."
+            typed_chars += len(chunk)
+        return ActionStatus.VERIFIED, f"typed={typed_chars}", f"Typed {typed_chars} chars."
+
+    return ToolSpec(
+        name="ui_type",
+        description="Type literal text into a verified foreground window with focus guard.",
+        args_model=UiTypeArgs,
+        risk=RiskLevel.MEDIUM_RISK,
+        category="ui_automation",
+        timeout_seconds=12.0,
+        preview=lambda a: (
+            f"Type {len(a.text)} chars into '{a.title_substring}'"
+            if isinstance(a, UiTypeArgs)
+            else "Type text"
+        ),
+        execute=_execute,
+    )

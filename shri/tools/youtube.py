@@ -32,13 +32,20 @@ def select_video(query: str, results: list[dict[str, str]]) -> tuple[str, str]:
         "by",
         "of",
         "in",
+        "paly",
+        "play",
     }
     matches = []
     for item in results:
-        match = re.match(r"^/watch\?v=([\w-]{11})(?:&|$)", item["href"], re.ASCII)
-        title = item["title"]
-        score = sum(word in title.casefold() for word in terms)
-        if match and score and score * 2 >= len(terms):
+        href = item.get("href", "")
+        if item.get("is_ad") or "googleads" in href or "/aclk" in href:
+            continue
+        match = re.match(r"^/watch\?v=([\w-]{11})(?:&|$)", href, re.ASCII)
+        title = item.get("title", "")
+        channel = item.get("channel", "")
+        haystack = f"{title} {channel}".casefold()
+        score = sum(word in haystack for word in terms)
+        if match and (not terms or (score and score * 2 >= len(terms))):
             matches.append((score, match[1], title))
     if not matches:
         raise ValueError("No matching video")
@@ -51,6 +58,7 @@ class YouTube:
     browser: Any = None
     page: Any = None
     video_id = ""
+    base_url: str = "https://www.youtube.com"
 
     def close(self) -> None:
         try:
@@ -90,11 +98,12 @@ class YouTube:
                 self.page.set_default_timeout(5000)
             page = self.page
             self.video_id = ""
+            base = self.base_url.rstrip("/")
             page.goto(
-                "https://www.youtube.com/results?search_query=" + quote_plus(args.query),
+                f"{base}/results?search_query=" + quote_plus(args.query),
                 wait_until="domcontentloaded",
             )
-            if not page.url.startswith("https://www.youtube.com/results?"):
+            if not page.url.startswith(f"{base}/results?"):
                 raise ValueError
             links = page.locator("ytd-video-renderer a#video-title")
             links.first.wait_for()
@@ -106,7 +115,7 @@ class YouTube:
             page.locator(
                 f'ytd-video-renderer a#video-title[href^="/watch?v={video}"]'
             ).first.click()
-            page.wait_for_url(f"https://www.youtube.com/watch?v={video}*", wait_until="commit")
+            page.wait_for_url(f"{base}/watch?v={video}*", wait_until="commit")
             self.video_id = video
             if not self.active():
                 raise ValueError
@@ -142,11 +151,12 @@ class YouTube:
         )
 
     def active(self) -> bool:
+        base = self.base_url.rstrip("/")
         return bool(
             self.page
             and not self.page.is_closed()
             and self.video_id
-            and self.page.url.split("&")[0] == "https://www.youtube.com/watch?v=" + self.video_id
+            and self.page.url.split("&")[0] == f"{base}/watch?v=" + self.video_id
         )
 
     def media(self, action: str) -> tuple[bool, str]:

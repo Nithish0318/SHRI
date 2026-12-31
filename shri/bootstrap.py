@@ -13,6 +13,9 @@ from shri.application.routing import IntelligenceRouter, RoutedReply
 from shri.config.settings import Settings, SettingsStore, get_runtime_data_dir
 from shri.core.events import EventBus
 from shri.core.ports import Clock, SystemClock
+from shri.integrations.draft import build_prepare_draft_tool
+from shri.integrations.spreadsheet import build_spreadsheet_analyze_tool
+from shri.integrations.tally import TallyClient, build_tally_tools
 from shri.memory.database import Database
 from shri.memory.repositories.local_store import (
     SqliteNoteRepository,
@@ -32,8 +35,19 @@ from shri.services.usage import UsageTracker
 from shri.tools.app_index import AppIndex
 from shri.tools.browser import build_open_page_tool, playwright_fetch_readonly
 from shri.tools.clipboard import build_read_clipboard_tool, default_win32_clipboard_reader
-from shri.tools.desktop import DESKTOP_TOOL
-from shri.tools.files import build_copy_file_tool, build_search_files_tool
+from shri.tools.desktop import (
+    DESKTOP_TOOL,
+    build_ui_inspect_tool,
+    build_ui_invoke_tool,
+    build_ui_type_tool,
+)
+from shri.tools.files import (
+    SafeFileManager,
+    build_copy_file_tool,
+    build_organize_folder_tool,
+    build_search_files_tool,
+    build_undo_file_ops_tool,
+)
 from shri.tools.registry import ToolRegistry
 from shri.tools.system_status import SYSTEM_STATUS_TOOL
 from shri.tools.windows import (
@@ -47,6 +61,7 @@ from shri.tools.windows import (
 )
 from shri.tools.youtube import YouTube
 from shri.voice.worker import VoiceService
+from shri.workflows.store import WorkflowReplayer, WorkflowStore
 
 
 @dataclass(slots=True)
@@ -73,6 +88,9 @@ class AppContext:
     router: IntelligenceRouter
     chatgpt_provider: ChatGptPlanProvider
     voice_service: VoiceService
+    tally_client: TallyClient
+    workflow_store: WorkflowStore
+    workflow_replayer: WorkflowReplayer
 
     def shutdown(self) -> None:
         """Stop tasks, clear approvals, and release executors in reverse order."""
@@ -128,12 +146,28 @@ def create_app_context(
     tool_registry.register(build_volume_control_tool(youtube.volume))
     tool_registry.register(build_media_control_tool(youtube.media))
     tool_registry.register(build_read_clipboard_tool(reader=default_win32_clipboard_reader))
+
+    def _get_approved_roots() -> list[Path]:
+        return [Path(p) for p in settings_store.load().approved_folders]
+
+    shared_file_mgr = SafeFileManager(approved_roots=_get_approved_roots())
+    tool_registry.register(build_search_files_tool(_get_approved_roots))
+    tool_registry.register(build_copy_file_tool(_get_approved_roots))
     tool_registry.register(
-        build_search_files_tool(lambda: [Path(p) for p in settings_store.load().approved_folders])
+        build_organize_folder_tool(_get_approved_roots, shared_manager=shared_file_mgr)
     )
-    tool_registry.register(
-        build_copy_file_tool(lambda: [Path(p) for p in settings_store.load().approved_folders])
+    tool_registry.register(build_undo_file_ops_tool(shared_file_mgr))
+    tool_registry.register(build_ui_inspect_tool())
+    tool_registry.register(build_ui_invoke_tool())
+    tool_registry.register(build_ui_type_tool())
+    tool_registry.register(build_spreadsheet_analyze_tool())
+    tool_registry.register(build_prepare_draft_tool())
+    tally_client = TallyClient(
+        endpoint=settings.tally_endpoint,
+        enabled=settings.tally_enabled,
     )
+    for tally_tool in build_tally_tools(tally_client):
+        tool_registry.register(tally_tool)
     browser_profile = resolved_dir / "browser_profile"
     tool_registry.register(
         build_open_page_tool(fetcher=lambda url: playwright_fetch_readonly(url, browser_profile))
@@ -160,6 +194,12 @@ def create_app_context(
         registry=tool_registry,
         broker=broker,
         permission_manager=permission_manager,
+    )
+    workflow_store = WorkflowStore(database=database, clock=active_clock)
+    workflow_replayer = WorkflowReplayer(
+        registry=tool_registry,
+        tool_executor=tool_executor,
+        store=workflow_store,
     )
     notes = SqliteNoteRepository(database=database, clock=active_clock)
     reminders = SqliteReminderRepository(database=database, clock=active_clock)
@@ -241,4 +281,7 @@ def create_app_context(
         router=router,
         chatgpt_provider=chatgpt_provider,
         voice_service=voice_service,
+        tally_client=tally_client,
+        workflow_store=workflow_store,
+        workflow_replayer=workflow_replayer,
     )

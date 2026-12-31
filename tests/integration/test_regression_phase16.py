@@ -82,7 +82,7 @@ async def test_revoked_oauth_and_v1_to_v2_migration_preserves_data(
 
     db = Database(db_path)
     ver = db.migrate()
-    assert ver == 2
+    assert ver >= 2
 
     with db.read_connection() as rconn:
         row = rconn.execute("SELECT body FROM notes WHERE id = 'n1'").fetchone()
