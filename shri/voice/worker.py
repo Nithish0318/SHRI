@@ -2,22 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
 from typing import Any
 
 from shri.application.execute_tool import ApprovalCallback
 from shri.application.handle_request import CommandResponse, RequestHandler
+from shri.application.routing import RoutedReply
 from shri.config.settings import Settings
 from shri.core.models import UserRequest
+from shri.core.response import ResponseKind
 from shri.core.state import AssistantState
 from shri.providers.gemini_live import GeminiLiveSession
+from shri.security.approvals import ApprovalTicket
 from shri.security.credentials import CredentialVault
+from shri.security.policy import PermissionDecision
 from shri.services.lifecycle import AssistantController
 from shri.voice.audio import BoundedAudioQueue, pcm16_to_float32_mono
 from shri.voice.devices import list_audio_devices
 from shri.voice.interruption import VoicePipeline
+from shri.voice.response_policy import VoiceResponsePolicy
 from shri.voice.sounddevice_capture import SoundDeviceCapture
 from shri.voice.speech_output import SpeechOutputQueue
 from shri.voice.tinyasr import SpeechRecognizer, TinyAsrRecognizer, TranscriptEvent, TranscriptKind
@@ -37,7 +46,7 @@ class VoiceService:
         request_handler: RequestHandler,
         get_settings: Callable[[], Settings],
         vault: CredentialVault | None = None,
-        on_route_spoken: Callable[[UserRequest], str] | None = None,
+        on_route_spoken: Callable[[UserRequest], str | RoutedReply] | None = None,
         on_audio_levels: Callable[[float, float], None] | None = None,
         on_transcript_event: Callable[[str, str, str], None] | None = None,
         on_error: Callable[[str | None], None] | None = None,
@@ -120,11 +129,22 @@ class VoiceService:
         )
 
         self._lock = threading.Lock()
+        self._session = 0
+        self._wake_wait = False
+        self._utterance = False
+        self._speech_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shri-speech")
+        self._playing = threading.Event()
+        self._echo_until = 0.0
+        self._barge_frames: list[list[float]] = []
+        self._approval: ApprovalCallback | None = None
+        self._preroll: deque[bytes] = deque(maxlen=3)
         self._stop_event = threading.Event()
+        self._speech_id = 0
         self._worker_thread: threading.Thread | None = None
         self._live_pcm_buffer = bytearray()
         self._last_activity_mono = time.monotonic()
         self._last_input_level = 0.0
+        self._last_peak = 0.0
         self._last_output_level = 0.0
         self._wake_notice: str | None = None
 
@@ -144,7 +164,7 @@ class VoiceService:
         self,
         *,
         get_settings: Callable[[], Settings] | None = None,
-        on_route_spoken: Callable[[UserRequest], str] | None = None,
+        on_route_spoken: Callable[[UserRequest], str | RoutedReply] | None = None,
         on_audio_levels: Callable[[float, float], None] | None = None,
         on_transcript_event: Callable[[str, str, str], None] | None = None,
         on_error: Callable[[str | None], None] | None = None,
@@ -163,7 +183,8 @@ class VoiceService:
         if on_error is not None:
             self._on_error = on_error
         if approval_callback is not None:
-            self._pipeline._approval_callback = approval_callback
+            self._approval = approval_callback
+            self._pipeline._approval_callback = self.confirm
 
     def _handle_output_level(self, level: float) -> None:
         self._last_output_level = max(0.0, min(1.0, float(level)))
@@ -253,6 +274,10 @@ class VoiceService:
     def start_listening(self, *, via_wake_only: bool = False) -> tuple[bool, str | None]:
         """Unmute and start microphone capture without duplicating streams."""
         settings = self._get_settings()
+        if self._capture.is_running and not self._controller.permissions.microphone_muted:
+            return True, None
+        self._session += 1
+        self._wake_wait = via_wake_only and settings.wake_word_enabled
         self.apply_settings(settings)
 
         if not self._capture.is_running:
@@ -276,7 +301,7 @@ class VoiceService:
         ):
             self._gemini_live.connect(time.monotonic(), disclosed_to_user=True)
 
-        if not via_wake_only:
+        if not self._wake_wait:
             self._controller.set_state(AssistantState.LISTENING)
         elif self._controller.state == AssistantState.ERROR:
             self._controller.set_state(AssistantState.IDLE)
@@ -298,23 +323,29 @@ class VoiceService:
 
     def stop_listening(self) -> None:
         """Mute and completely release the microphone stream."""
+        self._session += 1
+        self._pipeline.cancel_turn()
+        self._pipeline.last_search = ""
         self._wake_gate.microphone_muted = True
         self._controller.update_permissions(microphone_muted=True)
         self._capture.stop()
-        self._vad.reset()
-        self._recognizer.reset()
-        self._live_pcm_buffer.clear()
+        self._speech_id += 1
+        self._playing.clear()
+        self._speech_output.interrupt()
+        self._reset_turn()
         if self._gemini_live.connected:
             self._gemini_live.disconnect()
         self._emit_input_level(0.0)
-        if self._controller.state == AssistantState.LISTENING:
+        if self._controller.state in (
+            AssistantState.LISTENING,
+            AssistantState.SPEAKING,
+            AssistantState.PROCESSING,
+        ):
             self._controller.set_state(AssistantState.IDLE)
 
     def interrupt(self, reason: str = "barge_in") -> None:
         self._pipeline.interrupt(reason)
-        self._vad.reset()
-        self._recognizer.reset()
-        self._live_pcm_buffer.clear()
+        self._reset_turn()
 
     def _ensure_worker_running(self) -> None:
         with self._lock:
@@ -331,145 +362,226 @@ class VoiceService:
     def shutdown(self) -> None:
         self._stop_event.set()
         self.stop_listening()
-        self._speech_output.interrupt()
         with self._lock:
             t = self._worker_thread
             self._worker_thread = None
         if t is not None and t.is_alive():
             t.join(timeout=2.5)
+        self._speech_pool.shutdown(wait=True, cancel_futures=True)
         close_fn = getattr(self._recognizer, "close", None)
         if callable(close_fn) and not (t and t.is_alive()):
             close_fn()
 
-    def _dispatch_reply(self, user_text: str, reply_text: str, provider_id: str) -> None:
-        if self._stop_event.is_set():
+    def _reset_turn(self) -> None:
+        self._utterance = False
+        self._preroll.clear()
+        self._barge_frames.clear()
+        self._vad.reset()
+        self._live_pcm_buffer.clear()
+        self._recognizer.reset()
+
+    def _active(self, session: int) -> bool:
+        return (
+            session == self._session
+            and not self._stop_event.is_set()
+            and not self._controller.permissions.microphone_muted
+            and self._capture.is_running
+        )
+
+    def _listen(self, session: int) -> None:
+        if self._active(session) and not self._wake_wait and not self._playing.is_set():
+            self._last_activity_mono = time.monotonic()
+            self._controller.set_state(AssistantState.LISTENING)
+
+    def confirm(self, ticket: ApprovalTicket) -> bool | PermissionDecision | str:
+        session = self._session
+        if not self._approval or not self._active(session):
+            return False
+        settings = self._get_settings()
+        if settings.tts_enabled:
+            with suppress(Exception):
+                self._speech_output.enqueue(
+                    VoiceResponsePolicy.speech(ResponseKind.CONFIRMATION_REQUIRED, ""),
+                    language=settings.language,
+                )
+        if not self._active(session):
+            return False
+        try:
+            decision = self._approval(ticket)
+            return decision if self._active(session) else False
+        finally:
+            self._audio_queue.clear()
+
+    def _speak(self, session: int, text: str, language: str, speech_id: int) -> None:
+        try:
+            if self._active(session) and speech_id == self._speech_id:
+                self._speech_output.enqueue(text, language=language)
+        except Exception:
+            if self._on_error:
+                self._on_error("Voice playback failed.")
+        finally:
+            if self._playing.is_set() and speech_id == self._speech_id:
+                self._echo_until = time.monotonic() + 0.18
+                self._audio_queue.clear()
+                self._playing.clear()
+                self._listen(session)
+
+    def _dispatch_reply(
+        self, user_text: str, response: CommandResponse, provider_id: str, session: int
+    ) -> None:
+        if not self._active(session):
             return
         settings = self._get_settings()
-        if self._on_transcript_event is not None:
-            self._on_transcript_event(user_text, reply_text, provider_id)
-        if settings.tts_enabled and reply_text.strip():
+        kind = (
+            ResponseKind.CLARIFICATION_REQUIRED if response.needs_clarification else response.kind
+        )
+        if self._on_transcript_event:
+            self._on_transcript_event(user_text, response.reply_text, provider_id)
+        if kind != ResponseKind.ACTION_ERROR and self._on_error:
+            self._on_error(None)
+        if kind == ResponseKind.ACTION_ERROR and self._on_error:
+            self._on_error("Request didn't complete. Check the conversation for details.")
+        speech = VoiceResponsePolicy.speech(kind, response.reply_text)
+        if settings.tts_enabled and speech and self._active(session):
+            self._audio_queue.clear()
+            self._playing.set()
             self._controller.set_state(AssistantState.SPEAKING)
-            self._speech_output.enqueue(reply_text, language=settings.language)
-            if not self._controller.permissions.microphone_muted:
-                self._controller.set_state(AssistantState.LISTENING)
-            elif self._controller.state == AssistantState.SPEAKING:
-                self._controller.set_state(AssistantState.IDLE)
-        elif not self._controller.permissions.microphone_muted:
-            self._controller.set_state(AssistantState.LISTENING)
-        else:
-            self._controller.set_state(AssistantState.IDLE)
+            self._speech_id += 1
+            self._speech_pool.submit(
+                self._speak, session, speech, settings.language, self._speech_id
+            )
 
     def _handle_end_of_turn(self, settings: Settings) -> None:
-        if (
-            settings.gemini_live_enabled
-            and self._gemini_live.connected
-            and settings.provider == "gemini"
-            and settings.paid_api_enabled
-            and self._vault is not None
-        ):
-            pcm_bytes = bytes(self._live_pcm_buffer)
-            self._live_pcm_buffer.clear()
-            if not pcm_bytes:
+        session = self._session
+        try:
+            finish = getattr(self._recognizer, "finish_utterance", None)
+            events: list[TranscriptEvent] = finish() if callable(finish) else []
+            event = next(
+                (e for e in events if e.kind == TranscriptKind.END_OF_TURN and e.text.strip()), None
+            )
+            if not self._active(session):
                 return
-            api_key = self._vault.get_secret("gemini_api_key") or ""
+            native = (
+                settings.gemini_live_enabled
+                and self._gemini_live.connected
+                and settings.provider == "gemini"
+                and settings.paid_api_enabled
+                and self._vault is not None
+            )
+            if not event and not native:
+                return
             self._controller.set_state(AssistantState.PROCESSING)
-            try:
-                reply, _audio = self._gemini_live.stream_audio_turn_sync(
-                    pcm_bytes,
-                    api_key=api_key,
+            response = self._pipeline.handle_transcript(event, local_only=native) if event else None
+            if response and response.request_id == "voice-stop":
+                self.stop_listening()
+                return
+            if native and self._vault and (not response or not response.handled_locally):
+                if not self._active(session):
+                    return
+                # Request text so the same policy can screen it before any audio is played.
+                reply, _ = self._gemini_live.stream_audio_turn_sync(
+                    bytes(self._live_pcm_buffer),
+                    api_key=self._vault.get_secret("gemini_api_key") or "",
                     monotonic_time=time.monotonic(),
                 )
+                response = CommandResponse("live", reply, False)
+            if response:
+                provider = "local_commands" if response.handled_locally else settings.provider
                 self._dispatch_reply(
-                    "[Voice -> Gemini Live]", reply or "(No response)", "gemini_live"
+                    event.text if event else "[Voice]", response, provider, session
                 )
-            except Exception as exc:
-                self._controller.set_state(AssistantState.ERROR)
-                if self._on_error is not None:
-                    self._on_error(f"Gemini Live error: {exc}")
-            return
+        finally:
+            self._reset_turn()
+            self._listen(session)
 
-        finish_fn = getattr(self._recognizer, "finish_utterance", None)
-        events: list[TranscriptEvent] = finish_fn() if callable(finish_fn) else []
-        for ev in events:
-            if ev.kind != TranscriptKind.END_OF_TURN:
-                continue
-            self._controller.set_state(AssistantState.PROCESSING)
-            resp: CommandResponse | None = self._pipeline.handle_transcript(ev)
-            if resp is not None:
-                provider_id = "local_commands" if resp.handled_locally else settings.provider
-                self._dispatch_reply(ev.text, resp.reply_text, provider_id)
-                if resp.request_id == "voice-stop":
-                    self.stop_listening()
-                    return
+    def _frame(self, samples: list[float], pcm: bytes, settings: Settings) -> None:
+        rms = compute_rms(samples)
+        self._last_peak = max(map(abs, samples), default=0.0)
+        self._emit_input_level(rms)
+        now = time.monotonic()
+        if self._playing.is_set() or self._speech_output.is_speaking:
+            # Suppress speaker frames before VAD. Require sustained near-field speech.
+            if rms < max(0.16, self._vad.threshold * 2, self._last_output_level * 0.5):
+                self._barge_frames.clear()
+                return
+            self._barge_frames.append(samples)
+            if len(self._barge_frames) < 2:
+                return
+            frames = self._barge_frames[:]
+            self._speech_id += 1
+            self._playing.clear()
+            self.interrupt("barge_in")
+            self._barge_frames.clear()
+            self._listen(self._session)
+            samples = frames[0] + frames[1]
+        elif now < self._echo_until:
+            return
+        else:
+            self._barge_frames.clear()
+        if self._wake_wait:
+            if self._wake_gate.process_frame(self._wake_detector, samples, now):
+                self._wake_wait = False
+                self._listen(self._session)
+            return
+        vad = self._vad.process(samples)
+        if vad.is_speech:
+            self._last_activity_mono = now
+        if vad.speech_started and self._preroll:
+            prefix = b"".join(self._preroll)
+            self._preroll.clear()
+            samples = pcm16_to_float32_mono(prefix) + samples
+            pcm = prefix + pcm
+        elif not self._utterance and not vad.in_utterance:
+            self._preroll.append(pcm)
+        if vad.in_utterance or vad.speech_started or vad.end_of_turn:
+            self._utterance = True
+            if self._gemini_live.connected:
+                self._live_pcm_buffer.extend(pcm)
+            self._recognizer.accept_audio(samples)
+        if vad.end_of_turn:
+            self._handle_end_of_turn(settings)
+        elif self._utterance and not vad.in_utterance:
+            self._reset_turn()
 
     def _run_loop(self) -> None:
         while not self._stop_event.is_set():
-            if self._controller.permissions.microphone_muted or not self._capture.is_running:
-                time.sleep(0.05)
-                continue
-
-            chunks = self._audio_queue.pop_all()
-            if not chunks:
-                # Check configurable voice idle timeout
+            session = self._session
+            try:
+                if self._controller.permissions.microphone_muted:
+                    self._stop_event.wait(0.05)
+                    continue
+                if not self._capture.is_running:
+                    self.stop_listening()
+                    if self._on_error:
+                        self._on_error("Microphone disconnected.")
+                    continue
                 settings = self._get_settings()
-                now = time.monotonic()
-                if (now - self._last_activity_mono) >= float(settings.voice_idle_timeout_seconds):
+                timeout = settings.voice_idle_timeout_seconds
+                if (
+                    timeout
+                    and not self._playing.is_set()
+                    and not self._utterance
+                    and time.monotonic() - self._last_activity_mono >= timeout
+                ):
                     self.stop_listening()
                     continue
-                if self._gemini_live.check_inactivity(now):
-                    pass
-                time.sleep(0.025)
-                continue
-
-            settings = self._get_settings()
-            for chunk in chunks:
-                samples = pcm16_to_float32_mono(chunk.pcm16_bytes)
-                if not samples:
-                    continue
-                vad_res = self._vad.process(samples)
-                self._emit_input_level(vad_res.rms)
-
-                if vad_res.is_speech:
-                    self._last_activity_mono = time.monotonic()
-
-                # Echo prevention & barge-in while TTS is speaking
-                if self._speech_output.is_speaking:
-                    barge_threshold = max(self._vad.threshold * 1.8, 0.16)
-                    if vad_res.rms >= barge_threshold:
-                        self.interrupt("barge_in")
-                        self._controller.set_state(AssistantState.LISTENING)
-                    else:
-                        continue
-
-                # Hybrid wake word when unmuted in IDLE
-                if self._controller.state == AssistantState.IDLE and settings.wake_word_enabled:
-                    if self._wake_gate.process_frame(
-                        self._wake_detector, samples, time.monotonic()
-                    ):
-                        self._controller.set_state(AssistantState.LISTENING)
-                        self._last_activity_mono = time.monotonic()
-                    continue
-
-                if self._controller.state != AssistantState.LISTENING:
-                    continue
-
-                if vad_res.in_utterance or vad_res.speech_started:
-                    if settings.gemini_live_enabled and self._gemini_live.connected:
-                        self._live_pcm_buffer.extend(chunk.pcm16_bytes)
-                    else:
-                        events = self._recognizer.accept_audio(samples)
-                        for ev in events:
-                            if ev.kind == TranscriptKind.COMMITTED and ev.text.strip().lower() in {
-                                "shri, stop",
-                                "shri stop",
-                                "stop",
-                            }:
-                                self._pipeline.handle_transcript(ev)
-                                self.stop_listening()
-                                break
-
-                if vad_res.end_of_turn:
-                    self._handle_end_of_turn(settings)
+                chunks = self._audio_queue.pop_all()
+                if not chunks:
+                    self._stop_event.wait(0.025)
+                for chunk in chunks:
+                    if not self._active(session):
+                        break
+                    samples = pcm16_to_float32_mono(chunk.pcm16_bytes)
+                    if samples:
+                        self._frame(samples, chunk.pcm16_bytes, settings)
+            except (Exception, asyncio.CancelledError) as exc:
+                with suppress(Exception):
+                    self._reset_turn()
+                self._listen(session)
+                if self._on_error and not isinstance(exc, asyncio.CancelledError):
+                    with suppress(Exception):
+                        self._on_error("Voice request failed. Please try again.")
+                self._stop_event.wait(0.05)
 
     def test_microphone(self, duration_seconds: float = 1.5) -> dict[str, Any]:
         """Record a short live mic sample on the selected input device and report RMS/peak."""
@@ -478,7 +590,13 @@ class VoiceService:
         settings = self._get_settings()
         was_running = self._capture.is_running
         if was_running:
-            self._capture.stop()
+            # Read the live meter without opening another input stream.
+            return {
+                "ok": True,
+                "device": settings.audio_input_device or "System Default",
+                "rms": self._last_input_level,
+                "peak": self._last_peak,
+            }
 
         frames = max(1600, int(16000 * max(0.3, min(5.0, duration_seconds))))
         resolved = SoundDeviceCapture._resolve_device_index(sd, settings.audio_input_device)
@@ -507,8 +625,6 @@ class VoiceService:
             return {"ok": False, "error": str(exc)}
         finally:
             self._emit_input_level(0.0)
-            if was_running:
-                self._capture.start()
 
     def test_speaker(self, text: str | None = None) -> dict[str, Any]:
         """Play a short local TTS test phrase on the selected speaker device."""

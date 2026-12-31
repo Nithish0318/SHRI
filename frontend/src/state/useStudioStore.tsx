@@ -40,6 +40,7 @@ interface StudioContextValue {
   clearConversation: () => Promise<void>;
   updateAppearance: (patch: Partial<AppearanceConfig>) => Promise<void>;
   updateGeneralSettings: (patch: { owner?: string; language?: LanguageChoice }) => Promise<void>;
+  manageApps: () => Promise<void>;
   updateVoiceSettings: (patch: Record<string, unknown>) => Promise<void>;
   testMicrophone: () => Promise<Record<string, unknown>>;
   testSpeaker: () => Promise<Record<string, unknown>>;
@@ -312,6 +313,11 @@ export const StudioProvider: React.FC<{
     []
   );
 
+  const manageApps = useCallback(async () => {
+    const result = await transportRef.current.manageApps();
+    if (!result.ok) setStatusBanner(result.error ?? "Application Manager unavailable");
+  }, []);
+
   const updateVoiceSettings = useCallback(async (patch: Record<string, unknown>) => {
     if (!transportRef.current.connectedToQt) {
       setSnapshot((prev) => ({
@@ -394,6 +400,7 @@ export const StudioProvider: React.FC<{
       clearConversation,
       updateAppearance,
       updateGeneralSettings,
+      manageApps,
       updateVoiceSettings,
       testMicrophone,
       testSpeaker,
@@ -432,6 +439,7 @@ export const StudioProvider: React.FC<{
       togglePaidApi,
       updateAppearance,
       updateGeneralSettings,
+      manageApps,
       updateVoiceSettings,
       windowAction,
     ]

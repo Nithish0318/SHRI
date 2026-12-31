@@ -55,6 +55,7 @@ class GeminiLiveSession:
         """Disconnect automatically after configurable inactivity."""
         if (
             self.connected
+            and self.inactivity_timeout_seconds > 0
             and (monotonic_time - self._last_activity_monotonic) >= self.inactivity_timeout_seconds
         ):
             self.disconnect()
@@ -87,9 +88,7 @@ class GeminiLiveSession:
         audio_parts: list[bytes] = []
 
         active_voice = (
-            self.voice_name
-            if self.voice_name in self.SUPPORTED_FEMININE_VOICES
-            else "Aoede"
+            self.voice_name if self.voice_name in self.SUPPORTED_FEMININE_VOICES else "Aoede"
         )
         config = types.LiveConnectConfig(
             response_modalities=[types.Modality.TEXT],

@@ -15,7 +15,7 @@ from PySide6.QtGui import QCloseEvent, QColor, QDesktopServices, QKeySequence, Q
 from PySide6.QtWebChannel import QWebChannel
 from PySide6.QtWebEngineCore import QWebEnginePage, QWebEngineSettings
 from PySide6.QtWebEngineWidgets import QWebEngineView
-from PySide6.QtWidgets import QMainWindow, QMessageBox, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QMessageBox, QVBoxLayout, QWidget
 
 from shri.core.events import (
     DomainEvent,
@@ -30,7 +30,7 @@ from shri.security.policy import PermissionDecision
 from shri.services.lifecycle import AssistantController
 from shri.ui.studio.bridge import StudioBridge
 from shri.ui.studio.presenter import StudioPresenter
-from shri.ui.widgets.permission_dialog import PermissionDialog
+from shri.ui.widgets.permission_dialog import ApprovalWindow, PermissionDialog
 
 
 def resolve_frontend_dist_dir() -> Path:
@@ -67,13 +67,12 @@ class RestrictedWebPage(QWebEnginePage):
         )
 
 
-class StudioWindow(QMainWindow):
+class StudioWindow(ApprovalWindow):
     """Frameless-capable Qt WebEngine window hosting the interactive SHRI Studio UI."""
 
     _bus_event_received = Signal(str)
     _remote_reply_ready = Signal(str, str, str)
     _render_crashed = Signal()
-    _approval_requested = Signal(object, object, object)
 
     def __init__(
         self,
@@ -82,6 +81,7 @@ class StudioWindow(QMainWindow):
         controller: AssistantController,
         event_bus: EventBus,
         on_quit_requested: Callable[[], None],
+        on_manage_apps: Callable[[], None] | None = None,
         on_fallback_classic: Callable[[], None] | None = None,
         tray_available: bool = True,
         dist_dir: Path | None = None,
@@ -147,6 +147,7 @@ class StudioWindow(QMainWindow):
             on_update_general=self._handle_update_general,
             on_window_action=self._handle_window_action,
             on_open_external=self._handle_open_external,
+            on_manage_apps=on_manage_apps,
             on_update_voice=self._handle_update_voice,
             on_test_mic=self._handle_test_mic,
             on_test_speaker=self._handle_test_speaker,
@@ -170,7 +171,6 @@ class StudioWindow(QMainWindow):
         self._bus_event_received.connect(self._emit_snapshot_sync)
         self._remote_reply_ready.connect(self._on_remote_reply_ready)
         self._render_crashed.connect(self._on_render_process_crashed)
-        self._approval_requested.connect(self._on_worker_approval_requested)
         self._page.renderProcessTerminated.connect(self._on_render_terminated)
 
         # Subscribe to EventBus
@@ -361,33 +361,6 @@ class StudioWindow(QMainWindow):
     def emit_snapshot_async(self, reason: str = "voice_update") -> None:
         """Thread-safe trigger to push the latest presenter snapshot to the WebChannel."""
         self._bus_event_received.emit(reason)
-
-    def _on_worker_approval_requested(
-        self, ticket: ApprovalTicket, done_event: object, result_box: list[PermissionDecision]
-    ) -> None:
-        import threading
-
-        assert isinstance(done_event, threading.Event)
-        try:
-            result_box.append(self._approve_ticket(ticket))
-        except Exception:
-            result_box.append(PermissionDecision.DENY)
-        finally:
-            done_event.set()
-
-    def approve_ticket_from_worker(self, ticket: ApprovalTicket) -> PermissionDecision:
-        """Thread-safe approval prompt for background voice commands."""
-        import threading
-
-        done_event = threading.Event()
-        result_box: list[PermissionDecision] = []
-        self._approval_requested.emit(ticket, done_event, result_box)
-        for _ in range(1200):
-            if self._force_quit:
-                break
-            if done_event.wait(timeout=0.1):
-                return result_box[0] if result_box else PermissionDecision.DENY
-        return PermissionDecision.DENY
 
     def _handle_window_action(self, action: str) -> None:
         if action == "minimize":

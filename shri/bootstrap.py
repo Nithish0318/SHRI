@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from shri.application.execute_tool import ToolExecutor
 from shri.application.handle_request import RequestHandler
-from shri.application.routing import IntelligenceRouter
+from shri.application.routing import IntelligenceRouter, RoutedReply
 from shri.config.settings import Settings, SettingsStore, get_runtime_data_dir
 from shri.core.events import EventBus
 from shri.core.ports import Clock, SystemClock
@@ -28,13 +29,16 @@ from shri.security.permission_manager import PermissionManager, PermissionStore
 from shri.security.policy import create_default_policy_registry
 from shri.services.lifecycle import AssistantController
 from shri.services.usage import UsageTracker
+from shri.tools.app_index import AppIndex
 from shri.tools.browser import build_open_page_tool, playwright_fetch_readonly
 from shri.tools.clipboard import build_read_clipboard_tool, default_win32_clipboard_reader
+from shri.tools.desktop import DESKTOP_TOOL
 from shri.tools.files import build_copy_file_tool, build_search_files_tool
 from shri.tools.registry import ToolRegistry
 from shri.tools.system_status import SYSTEM_STATUS_TOOL
 from shri.tools.windows import (
     WINDOW_CONTROL_TOOL,
+    _win32_window_control,
     build_launch_app_tool,
     build_media_control_tool,
     build_open_browser_url_tool,
@@ -57,6 +61,7 @@ class AppContext:
     event_bus: EventBus
     broker: ApprovalBroker
     permission_manager: PermissionManager
+    app_index: AppIndex
     tool_registry: ToolRegistry
     tool_executor: ToolExecutor
     notes: SqliteNoteRepository
@@ -73,6 +78,7 @@ class AppContext:
         """Stop tasks, clear approvals, and release executors in reverse order."""
         self.controller.stop_all("shutdown")
         self.chatgpt_provider.stop()
+        self.app_index.close()
         try:
             self.voice_service.shutdown()
         finally:
@@ -99,9 +105,10 @@ def create_app_context(
     vault = CredentialVault()
     event_bus = EventBus()
     broker = ApprovalBroker(clock=active_clock)
+    app_index = AppIndex(resolved_dir)
     permission_store = PermissionStore(resolved_dir / "permissions.json")
     permission_manager = PermissionManager(
-        policy_registry=create_default_policy_registry(),
+        policy_registry=create_default_policy_registry(app_index.trusted),
         broker=broker,
         store=permission_store,
         clock=active_clock,
@@ -109,9 +116,13 @@ def create_app_context(
 
     tool_registry = ToolRegistry()
     tool_registry.register(SYSTEM_STATUS_TOOL)
-    tool_registry.register(build_launch_app_tool(launcher=app_launcher))
+    catalog = app_index if app_launcher is default_win32_launcher else None
+    tool_registry.register(build_launch_app_tool(launcher=app_launcher, catalog=catalog))
+    tool_registry.register(DESKTOP_TOOL)
     tool_registry.register(build_open_browser_url_tool())
-    tool_registry.register(WINDOW_CONTROL_TOOL)
+    tool_registry.register(
+        replace(WINDOW_CONTROL_TOOL, execute=lambda args: _win32_window_control(args, catalog))
+    )
     youtube = YouTube()
     tool_registry.register(youtube.spec())
     tool_registry.register(build_volume_control_tool(youtube.volume))
@@ -128,8 +139,24 @@ def create_app_context(
         build_open_page_tool(fetcher=lambda url: playwright_fetch_readonly(url, browser_profile))
     )
 
+    def init_desktop() -> None:
+        if sys.platform == "win32":
+            import pythoncom
+
+            pythoncom.CoInitialize()
+
+    def close_desktop() -> None:
+        try:
+            youtube.close()
+        finally:
+            if sys.platform == "win32":
+                import pythoncom
+
+                pythoncom.CoUninitialize()
+
     tool_executor = ToolExecutor(
-        cleanup=youtube.close,
+        initialize=init_desktop,
+        cleanup=close_desktop,
         registry=tool_registry,
         broker=broker,
         permission_manager=permission_manager,
@@ -146,6 +173,7 @@ def create_app_context(
         notes=notes,
         reminders=reminders,
         timezone_name=settings.timezone,
+        app_lookup=catalog.lookup if catalog else None,
         clock=active_clock,
     )
 
@@ -168,7 +196,7 @@ def create_app_context(
         usage_tracker=usage_tracker,
     )
 
-    def _route_spoken(req: object) -> str:
+    def _route_spoken(req: object) -> RoutedReply:
         import asyncio
 
         from shri.core.models import UserRequest
@@ -182,9 +210,7 @@ def create_app_context(
                 paid_api_enabled=current_settings.paid_api_enabled,
             )
         )
-        if routed.budget_warning:
-            return f"{routed.reply_text}\n[{routed.budget_warning}]"
-        return routed.reply_text
+        return routed
 
     voice_service = VoiceService(
         controller=controller,
@@ -204,6 +230,7 @@ def create_app_context(
         broker=broker,
         permission_manager=permission_manager,
         tool_registry=tool_registry,
+        app_index=app_index,
         tool_executor=tool_executor,
         notes=notes,
         reminders=reminders,

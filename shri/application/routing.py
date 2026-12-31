@@ -15,6 +15,7 @@ from shri.core.models import (
     UserRequest,
 )
 from shri.core.ports import IntelligenceProvider
+from shri.core.response import ResponseKind
 from shri.providers.registry import ProviderRegistry
 from shri.security.permission_manager import ApprovalCallback
 from shri.services.usage import UsageRecord, UsageTracker
@@ -30,6 +31,7 @@ class RoutedReply:
     handled_locally: bool
     budget_warning: str | None = None
     offered_local_fallback: bool = False
+    kind: ResponseKind = ResponseKind.ACTION_ERROR
 
 
 class IntelligenceRouter:
@@ -59,6 +61,7 @@ class IntelligenceRouter:
         # 1. Always try deterministic local commands first.
         local_resp: CommandResponse = self._local.handle(
             request,
+            approval_callback=approval_callback,
             allow_ambiguous_clarification=(selected_provider_id == "local_commands"),
         )
         if local_resp.handled_locally:
@@ -66,6 +69,9 @@ class IntelligenceRouter:
                 request_id=request.request_id,
                 provider_id="local_commands",
                 reply_text=local_resp.reply_text,
+                kind=ResponseKind.CLARIFICATION_REQUIRED
+                if local_resp.needs_clarification
+                else local_resp.kind,
                 handled_locally=True,
             )
 
@@ -118,6 +124,7 @@ class IntelligenceRouter:
                 "youtube_play",
                 "open_browser_url",
                 "launch_app",
+                "window_control",
                 "media_control",
                 "volume_control",
             )
@@ -167,6 +174,7 @@ class IntelligenceRouter:
                 offered_local_fallback=(failed.code != ErrorCode.CANCELLED),
             )
 
+        kind = ResponseKind.CONVERSATION if completed else ResponseKind.ACTION_ERROR
         if proposals:
             if (
                 completed
@@ -174,10 +182,17 @@ class IntelligenceRouter:
                 and proposals[0].tool_name in req.allowed_tool_names
             ):
                 call = proposals[0]
-                full_text = self._local.invoke(
+                outcome = self._local.invoke(
                     request, call.tool_name, call.arguments, approval_callback
-                ).reply_text
+                )
+                full_text = outcome.reply_text
+                kind = (
+                    ResponseKind.CLARIFICATION_REQUIRED
+                    if outcome.needs_clarification
+                    else outcome.kind
+                )
             else:
+                kind = ResponseKind.CLARIFICATION_REQUIRED
                 full_text = "No action taken. Please request one supported action."
 
         self._usage.record(
@@ -194,4 +209,5 @@ class IntelligenceRouter:
             reply_text=full_text,
             handled_locally=False,
             budget_warning=budget_warn,
+            kind=kind,
         )

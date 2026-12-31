@@ -218,6 +218,7 @@ export interface ShriQtBridge {
   clearConversation(): Promise<string> | string;
   updateAppearance(payloadJson: string): Promise<string> | string;
   updateGeneralSettings(payloadJson: string): Promise<string> | string;
+  manageApps?(): Promise<string> | string;
   updateVoiceSettings?(payloadJson: string): Promise<string> | string;
   testMicrophone?(): Promise<string> | string;
   testSpeaker?(): Promise<string> | string;

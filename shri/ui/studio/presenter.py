@@ -142,6 +142,9 @@ class StudioPresenter:
             settings = self._get_settings()
             perms = self._controller.permissions
             state = self._controller.state
+            muted = perms.microphone_muted or (
+                self._voice_service is not None and not self._voice_service.capture.is_running
+            )
             usage = self._usage_tracker.status()
             notes = self._notes.list_all()
             reminders = self._reminders.list_pending()
@@ -175,7 +178,7 @@ class StudioPresenter:
                 "providers": providers_payload,
                 "assistantState": state.value,
                 "permissions": {
-                    "microphoneMuted": perms.microphone_muted,
+                    "microphoneMuted": muted,
                     "monitoringMode": perms.monitoring_mode,
                     "cloudEnabled": perms.cloud_enabled,
                     "paidApiEnabled": settings.paid_api_enabled,
@@ -321,7 +324,7 @@ class StudioPresenter:
             req,
             approval_callback=approval_callback,
             allow_ambiguous_clarification=(provider_id == "local_commands"),
-            defer_playback=self._on_route_request is not None,
+            defer_desktop=self._on_route_request is not None,
         )
         if (
             resp.handled_locally

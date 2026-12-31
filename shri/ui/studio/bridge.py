@@ -39,6 +39,7 @@ class StudioBridge(QObject):
         on_update_general: Callable[[dict[str, Any]], dict[str, Any]],
         on_window_action: Callable[[str], None],
         on_open_external: Callable[[str], bool],
+        on_manage_apps: Callable[[], None] | None = None,
         on_update_voice: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
         on_test_mic: Callable[[], dict[str, Any]] | None = None,
         on_test_speaker: Callable[[], dict[str, Any]] | None = None,
@@ -64,6 +65,7 @@ class StudioBridge(QObject):
         self._on_update_general = on_update_general
         self._on_window_action = on_window_action
         self._on_open_external = on_open_external
+        self._on_manage_apps = on_manage_apps
         self._on_update_voice = on_update_voice
         self._on_test_mic = on_test_mic
         self._on_test_speaker = on_test_speaker
@@ -170,6 +172,16 @@ class StudioBridge(QObject):
             return self._on_update_voice(data)
 
         return self._safe_call(_run)
+
+    @Slot(result=str)
+    def manageApps(self) -> str:
+        def show() -> dict[str, Any]:
+            if self._on_manage_apps is None:
+                raise RuntimeError("Application Manager requires the desktop app.")
+            self._on_manage_apps()
+            return {}
+
+        return self._safe_call(show)
 
     @Slot(result=str)
     def testMicrophone(self) -> str:

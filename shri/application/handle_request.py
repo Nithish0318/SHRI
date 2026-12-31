@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
 
 from shri.application.execute_tool import ToolExecutor
+from shri.core.apps import Application, key, launch_query
 from shri.core.errors import ShriError
-from shri.core.models import RequestOrigin, UserRequest
+from shri.core.models import ActionResult, ActionStatus, RequestOrigin, UserRequest
 from shri.core.ports import Clock, NoteRepository, ReminderRepository, SystemClock
+from shri.core.response import ResponseKind
 from shri.security.permission_manager import ApprovalCallback
 
 _IN_MINUTES_RE = re.compile(r"\bin\s+(\d+)\s*(?:min|mins|minute|minutes)\b", re.IGNORECASE)
@@ -40,6 +44,17 @@ class CommandResponse:
     handled_locally: bool
     needs_clarification: bool = False
     deferred: bool = False
+    kind: ResponseKind = ResponseKind.CONVERSATION
+
+    @classmethod
+    def action(cls, result: ActionResult) -> CommandResponse:
+        success = result.status in (ActionStatus.VERIFIED, ActionStatus.SUBMITTED)
+        return cls(
+            result.request_id,
+            result.summary,
+            True,
+            kind=ResponseKind.ACTION_SUCCESS if success else ResponseKind.ACTION_ERROR,
+        )
 
 
 class RequestHandler:
@@ -53,12 +68,15 @@ class RequestHandler:
         reminders: ReminderRepository,
         timezone_name: str = "Asia/Kolkata",
         clock: Clock | None = None,
+        app_lookup: Callable[[str], list[Application]] | None = None,
     ) -> None:
         self._tool_executor = tool_executor
         self._notes = notes
         self._reminders = reminders
         self._timezone_name = timezone_name
         self._clock = clock or SystemClock()
+        self._app_lookup = app_lookup
+        self._choices: dict[RequestOrigin, tuple[float, list[Application]]] = {}
 
     def invoke(
         self,
@@ -67,6 +85,14 @@ class RequestHandler:
         args: dict[str, object],
         approval: ApprovalCallback | None = None,
     ) -> CommandResponse:
+        if (
+            name == "launch_app"
+            and set(args) == {"app_id"}
+            and isinstance(args["app_id"], str)
+            and not re.fullmatch(r"app_[a-f0-9]{24}", args["app_id"])
+            and self._app_lookup
+        ):
+            return self._open_app(request, args["app_id"], approval)
         try:
             result = self._tool_executor.execute_request(
                 request_id=request.request_id,
@@ -79,9 +105,12 @@ class RequestHandler:
             )
         except ShriError:
             return CommandResponse(
-                request.request_id, "Invalid action arguments. Please clarify.", True
+                request.request_id,
+                "Invalid action arguments. Please clarify.",
+                True,
+                needs_clarification=True,
             )
-        return CommandResponse(request.request_id, result.summary, True)
+        return CommandResponse.action(result)
 
     def handle(
         self,
@@ -89,12 +118,13 @@ class RequestHandler:
         *,
         approval_callback: ApprovalCallback | None = None,
         allow_ambiguous_clarification: bool = True,
-        defer_playback: bool = False,
+        defer_desktop: bool = False,
     ) -> CommandResponse:
         if request.cancellation.is_cancelled:
             return CommandResponse(
                 request_id=request.request_id,
                 reply_text="Request cancelled.",
+                kind=ResponseKind.ACTION_ERROR,
                 handled_locally=True,
             )
 
@@ -102,6 +132,44 @@ class RequestHandler:
         lower = raw.lower()
         is_explicit_user = request.origin in (RequestOrigin.TYPED, RequestOrigin.SPOKEN)
 
+        # The UIA provider may itself need the Qt event loop to service a request.
+        if defer_desktop and (
+            self._match_window_control(raw, lower)
+            or lower
+            in {
+                "show desktop",
+                "show the desktop",
+                "desktop kaatu",
+                "active window",
+                "current window",
+                "what is the active window",
+            }
+            or (
+                request.origin in self._choices
+                and re.fullmatch(r"[1-5]|one|two|three|four|five", lower)
+            )
+            or re.match(
+                r"^open (?:folder |[a-z]:|[a-z] drive|drive |documents|"
+                r"pictures|music|desktop|downloads)",
+                lower,
+            )
+        ):
+            return CommandResponse(request.request_id, "", False, deferred=True)
+        selection = self._choices.pop(request.origin, None)
+        if selection and selection[0] > time.monotonic():
+            choices = selection[1]
+            words = ["one", "two", "three", "four", "five"]
+            number = (
+                words.index(lower) + 1
+                if lower in words
+                else int(lower)
+                if re.fullmatch("[1-5]", lower)
+                else 0
+            )
+            if 0 < number <= len(choices):
+                return self.invoke(
+                    request, "launch_app", {"app_id": choices[number - 1].id}, approval_callback
+                )
         if not raw:
             return CommandResponse(
                 request_id=request.request_id,
@@ -150,11 +218,7 @@ class RequestHandler:
                 approval_callback=approval_callback,
                 explicit_user_request=is_explicit_user,
             )
-            return CommandResponse(
-                request_id=request.request_id,
-                reply_text=res.summary,
-                handled_locally=True,
-            )
+            return CommandResponse.action(res)
 
         command = re.sub(
             r"^(?:(?:could|can|would) you |please |தயவுசெய்து )+", "", raw.strip(" .?!"), flags=re.I
@@ -169,7 +233,7 @@ class RequestHandler:
             return self.invoke(request, "media_control", {"action": action}, approval_callback)
         match = re.fullmatch(r"play (.+)|(.+?) (?:play|போடு|இயக்கு|ப்ளே)", command, re.I)
         if match and command.lower() != "play music":
-            if defer_playback:
+            if defer_desktop:
                 return CommandResponse(request.request_id, "", False, deferred=True)
             query = (match[1] or match[2]).strip()
             return self.invoke(request, "youtube_play", {"query": query}, approval_callback)
@@ -194,11 +258,7 @@ class RequestHandler:
                 approval_callback=approval_callback,
                 explicit_user_request=is_explicit_user,
             )
-            return CommandResponse(
-                request_id=request.request_id,
-                reply_text=res.summary,
-                handled_locally=True,
-            )
+            return CommandResponse.action(res)
 
         # Media control (Level 1)
         media_action = self._match_media_control(lower)
@@ -212,11 +272,7 @@ class RequestHandler:
                 approval_callback=approval_callback,
                 explicit_user_request=is_explicit_user,
             )
-            return CommandResponse(
-                request_id=request.request_id,
-                reply_text=res.summary,
-                handled_locally=True,
-            )
+            return CommandResponse.action(res)
 
         # Clipboard read (Level 2)
         if lower in {"read clipboard", "read my clipboard", "what is on my clipboard", "clipboard"}:
@@ -229,11 +285,7 @@ class RequestHandler:
                 approval_callback=approval_callback,
                 explicit_user_request=is_explicit_user,
             )
-            return CommandResponse(
-                request_id=request.request_id,
-                reply_text=res.summary,
-                handled_locally=True,
-            )
+            return CommandResponse.action(res)
 
         # File search in approved directories (Level 1)
         search_file_q = self._match_search_files(raw, lower)
@@ -247,12 +299,16 @@ class RequestHandler:
                 approval_callback=approval_callback,
                 explicit_user_request=is_explicit_user,
             )
-            return CommandResponse(
-                request_id=request.request_id,
-                reply_text=res.summary,
-                handled_locally=True,
-            )
+            return CommandResponse.action(res)
 
+        control = re.fullmatch(r"focus (?:control|field) (.+?) (?:in|on) (.+)", raw, re.I)
+        if control:
+            return self.invoke(
+                request,
+                "desktop_control",
+                {"action": "focus_control", "target": control[2], "control": control[1]},
+                approval_callback,
+            )
         # Window control (Level 1 for minimize/maximize/focus, Level 2 for close)
         win_args = self._match_window_control(raw, lower)
         if win_args is not None:
@@ -265,11 +321,7 @@ class RequestHandler:
                 approval_callback=approval_callback,
                 explicit_user_request=is_explicit_user,
             )
-            return CommandResponse(
-                request_id=request.request_id,
-                reply_text=res.summary,
-                handled_locally=True,
-            )
+            return CommandResponse.action(res)
 
         # Notes
         if lower in {"notes", "list notes"}:
@@ -300,6 +352,7 @@ class RequestHandler:
             record = self._notes.create(title=title, body=body)
             return CommandResponse(
                 request_id=request.request_id,
+                kind=ResponseKind.ACTION_SUCCESS,
                 reply_text=f"Note save pannitten [{record.id}]: {record.body}",
                 handled_locally=True,
             )
@@ -327,6 +380,33 @@ class RequestHandler:
         if lower.startswith("remind "):
             return self._handle_remind_command(request.request_id, raw[7:].strip())
 
+        if lower in {
+            "show desktop",
+            "show the desktop",
+            "desktop kaatu",
+            "active window",
+            "what is the active window",
+            "current window",
+        }:
+            action = "show_desktop" if "desktop" in lower else "active_window"
+            return self.invoke(request, "desktop_control", {"action": action}, approval_callback)
+        folder = launch_query(raw)
+        if folder:
+            drive = re.fullmatch(r"(?:drive\s+)?([a-z])(?:\s+drive|:)?", folder, re.I)
+            if drive and len(folder) > 1:
+                folder = drive[1].upper() + ":\\"
+            if re.match(
+                r"^(?:folder |[a-z]:[\\/]|(?:desktop|documents|downloads|pictures|music)$)",
+                folder,
+                re.I,
+            ):
+                return self.invoke(
+                    request,
+                    "desktop_control",
+                    {"action": "open_folder", "target": re.sub("^folder ", "", folder, flags=re.I)},
+                    approval_callback,
+                )
+
         # Browser URL / site launch / Google & YouTube search (English + Tanglish)
         url_match = self._match_open_url(raw, lower)
         if url_match is not None:
@@ -340,38 +420,33 @@ class RequestHandler:
                 approval_callback=approval_callback,
                 explicit_user_request=is_explicit_user,
             )
-            return CommandResponse(
-                request_id=request.request_id,
-                reply_text=res.summary,
-                handled_locally=True,
-            )
+            return CommandResponse.action(res)
 
-        # App launch commands (English + Tanglish)
-        app_id = self._match_launch_app(lower)
-        if app_id is not None:
-            if app_id == "AMBIGUOUS":
-                if allow_ambiguous_clarification:
-                    return CommandResponse(
-                        request_id=request.request_id,
-                        reply_text="Endha app open pannanum? (calculator, notepad, explorer)",
-                        handled_locally=True,
-                        needs_clarification=True,
-                    )
-            else:
-                res = self._tool_executor.execute_request(
-                    request_id=request.request_id,
-                    source=request.origin.value,
-                    tool_name="launch_app",
-                    raw_args={"app_id": app_id},
-                    cancellation=request.cancellation,
-                    approval_callback=approval_callback,
-                    explicit_user_request=is_explicit_user,
-                )
+        query = launch_query(raw)
+        if query or lower in {
+            "calculator",
+            "notepad",
+            "chrome",
+            "explorer",
+            "calc",
+            "edge",
+            "vscode",
+            "vs code",
+            "settings",
+        }:
+            if defer_desktop and self._app_lookup:
+                return CommandResponse(request.request_id, "", False, deferred=True)
+            result = self._open_app(request, query or lower, approval_callback)
+            if (
+                result.kind == ResponseKind.ACTION_ERROR
+                and result.needs_clarification
+                and not allow_ambiguous_clarification
+                and lower.startswith(("open my ", "open the ", "open our "))
+            ):
                 return CommandResponse(
-                    request_id=request.request_id,
-                    reply_text=res.summary,
-                    handled_locally=True,
+                    request.request_id, result.reply_text, False, kind=result.kind
                 )
+            return result
 
         return CommandResponse(
             request_id=request.request_id,
@@ -413,9 +488,18 @@ class RequestHandler:
         url_m = _HTTP_URL_RE.search(raw)
         if url_m:
             return url_m.group(0).rstrip(".,)"), browser
+        if re.search(r"\.(?:exe|cmd|bat|ps1|lnk|msi|com\s+/c)\b", raw, re.I):
+            return None
         domain_m = _DOMAIN_RE.search(raw)
         if domain_m:
             return f"https://{domain_m.group(0).rstrip('.,)')}", browser
+        app_name = launch_query(lower)
+        if (
+            app_name
+            and app_name not in _SITE_SHORTCUTS
+            and not re.search(r"\b(?:in|on|la)\b", app_name)
+        ):
+            return None
         for keyword, target_url in _SITE_SHORTCUTS.items():
             if re.search(rf"\b{re.escape(keyword)}\b", lower):
                 return target_url, browser
@@ -469,30 +553,53 @@ class RequestHandler:
             return {"title_substring": m.group(1).strip(), "action": "focus"}
         return None
 
-    def _match_launch_app(self, lower: str) -> str | None:
-        if not re.fullmatch(
-            r"(?:(?:please )?(?:open|launch|start) )?(?:calculator|calc|notepad|explorer"
-            r"|chrome|edge|vs ?code|settings)(?: open(?: pannu)?| திற)?",
-            lower,
-        ):
-            return "AMBIGUOUS" if lower.startswith("open ") else None
-        if "calculator" in lower or re.search(r"\bcalc\b", lower):
-            return "calculator"
-        if "notepad" in lower:
-            return "notepad"
-        if "explorer" in lower:
-            return "explorer"
-        if "chrome" in lower:
-            return "chrome"
-        if "edge" in lower:
-            return "edge"
-        if "vscode" in lower or "vs code" in lower:
-            return "vscode"
-        if "settings" in lower:
-            return "settings"
-        if lower.startswith("open ") or "open pannu" in lower:
-            return "AMBIGUOUS"
-        return None
+    def _open_app(
+        self, request: UserRequest, query: str, approval: ApprovalCallback | None
+    ) -> CommandResponse:
+        apps: list[Application]
+        if not self._app_lookup:
+            # Compatibility with injected launchers in headless builds.
+            name = {"calc": "calculator"}.get(key(query), key(query))
+            if name in {
+                "calculator",
+                "chrome",
+                "notepad",
+                "edge",
+                "explorer",
+                "vscode",
+                "settings",
+            }:
+                return self.invoke(request, "launch_app", {"app_id": name}, approval)
+            apps = []
+        elif re.search(r"[\\/:;|&<>`$]|(?:^|\s)--?|\.(?:exe|cmd|bat|ps1)\b", query, re.I):
+            apps = []
+        else:
+            apps = self._app_lookup(query)
+        if len(apps) == 1:
+            return self.invoke(request, "launch_app", {"app_id": apps[0].id}, approval)
+        if apps:
+            choices = apps[:5]
+            self._choices[request.origin] = (time.monotonic() + 60, choices)
+            labels = ", ".join(f"{i}. {a.name}" for i, a in enumerate(choices, 1))
+            if len({a.name for a in choices}) != len(choices):
+                labels = ", ".join(
+                    f"{i}. {a.name} ({a.publisher or a.source}, {a.source})"
+                    for i, a in enumerate(choices, 1)
+                )
+            return CommandResponse(
+                request.request_id,
+                f"Which app should I open, {labels}? Reply with its number.",
+                True,
+                needs_clarification=True,
+            )
+        return CommandResponse(
+            request.request_id,
+            "Endha app open pannanum? App not found. "
+            "Use Settings > Application Manager > Add application.",
+            True,
+            needs_clarification=True,
+            kind=ResponseKind.ACTION_ERROR,
+        )
 
     def _handle_remind_command(self, request_id: str, body: str) -> CommandResponse:
         if not body:
@@ -518,6 +625,7 @@ class RequestHandler:
             due_local = rec.due_utc.astimezone(tz).strftime("%Y-%m-%d %I:%M %p")
             return CommandResponse(
                 request_id=request_id,
+                kind=ResponseKind.ACTION_SUCCESS,
                 reply_text=f"Reminder set [{rec.id}]: '{rec.message}' at {due_local}.",
                 handled_locally=True,
             )
@@ -531,6 +639,7 @@ class RequestHandler:
             due_local = rec.due_utc.astimezone(tz).strftime("%Y-%m-%d %I:%M %p")
             return CommandResponse(
                 request_id=request_id,
+                kind=ResponseKind.ACTION_SUCCESS,
                 reply_text=f"Reminder set [{rec.id}]: '{rec.message}' at {due_local}.",
                 handled_locally=True,
             )
@@ -568,6 +677,7 @@ class RequestHandler:
             rec = self._reminders.create(msg, due_utc, self._timezone_name)
             return CommandResponse(
                 request_id=request_id,
+                kind=ResponseKind.ACTION_SUCCESS,
                 reply_text=(
                     f"Reminder set [{rec.id}]: '{rec.message}' at "
                     f"{target_local.strftime('%Y-%m-%d %I:%M %p')}."

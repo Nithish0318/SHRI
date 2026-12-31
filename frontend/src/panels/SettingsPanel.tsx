@@ -49,6 +49,7 @@ export const SettingsPanel: React.FC = () => {
     selectProvider,
     updateAppearance,
     updateGeneralSettings,
+    manageApps,
     updateVoiceSettings,
     testMicrophone,
     testSpeaker,
@@ -310,6 +311,18 @@ export const SettingsPanel: React.FC = () => {
         </div>
       </section>
 
+      <section style={cardStyle}>
+        <h3 style={sectionTitle}>Application Manager</h3>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <span style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+            Search installed apps, refresh the index, and manage custom apps, folders and voice aliases.
+          </span>
+          <button type="button" style={{ ...neutralBtn, whiteSpace: "nowrap" }} onClick={() => void manageApps()}>
+            Manage apps
+          </button>
+        </div>
+      </section>
+
       {/* Privacy > Permissions shortcut */}
       <section style={cardStyle}>
         <h3 style={sectionTitle}>Privacy &amp; Permissions</h3>
@@ -553,11 +566,11 @@ export const SettingsPanel: React.FC = () => {
             </label>
 
             <label style={labelCol}>
-              <span>Voice Idle Timeout ({snapshot.voice.idleTimeoutSeconds}s)</span>
+              <span>Voice Idle Timeout ({snapshot.voice.idleTimeoutSeconds ? snapshot.voice.idleTimeoutSeconds + 's' : 'Off'})</span>
               <input
                 type="range"
-                min={15}
-                max={300}
+                min={0}
+                max={600}
                 step={15}
                 value={snapshot.voice.idleTimeoutSeconds}
                 onChange={(e) => void updateVoiceSettings({ idleTimeoutSeconds: Number(e.target.value) })}

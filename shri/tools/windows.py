@@ -15,6 +15,8 @@ from pydantic import Field, field_validator
 
 from shri.core.models import ActionStatus
 from shri.security.policy import RiskLevel
+from shri.tools.app_index import AppIndex
+from shri.tools.desktop import launch, window_action
 from shri.tools.registry import StrictToolArgs, ToolSpec
 
 ALLOWED_APPS: dict[str, str] = {
@@ -31,8 +33,8 @@ ALLOWED_APPS: dict[str, str] = {
 class LaunchAppArgs(StrictToolArgs):
     """Arguments for launching an allowlisted Windows application."""
 
-    app_id: Literal["calculator", "notepad", "explorer", "chrome", "edge", "vscode", "settings"] = (
-        Field(description="Allowlisted application identifier")
+    app_id: str = Field(
+        pattern=r"^(?:app_[a-f0-9]{24}|calculator|notepad|explorer|chrome|edge|vscode|settings)$"
     )
 
 
@@ -119,15 +121,25 @@ def default_win32_launcher(executable: str) -> tuple[bool, str]:
 
 def build_launch_app_tool(
     launcher: Callable[[str], tuple[bool, str]] = default_win32_launcher,
+    catalog: AppIndex | None = None,
 ) -> ToolSpec:
     """Create the launch_app ToolSpec with an injectable launcher for testing."""
 
     def _preview(args: StrictToolArgs) -> str:
         assert isinstance(args, LaunchAppArgs)
-        return f"Open {args.app_id.title()} ({ALLOWED_APPS[args.app_id]})"
+        if catalog and (row := catalog.apps.get(args.app_id)):
+            return f"Open {row.name} ({row.target})"
+        return f"Open {args.app_id}"
 
     def _execute(args: StrictToolArgs) -> tuple[ActionStatus, str, str]:
         assert isinstance(args, LaunchAppArgs)
+        if catalog:
+            row = catalog.apps.get(args.app_id)
+            if not row:
+                return ActionStatus.FAILED, "invalid_id", "Select an installed application."
+            return launch(row)
+        if args.app_id not in ALLOWED_APPS:
+            return ActionStatus.FAILED, "missing_catalog", "Application unavailable."
         executable = ALLOWED_APPS[args.app_id]
         ok, evidence = launcher(executable)
         if not ok:
@@ -140,11 +152,11 @@ def build_launch_app_tool(
 
     return ToolSpec(
         name="launch_app",
-        description="Launch an allowlisted local Windows application.",
+        description="Open or focus a verified installed application.",
         args_model=LaunchAppArgs,
         risk=RiskLevel.LOW_RISK,
         category="app_launch",
-        timeout_seconds=10.0,
+        timeout_seconds=16.0,
         preview=_preview,
         execute=_execute,
     )
@@ -195,40 +207,14 @@ def build_open_browser_url_tool(
     )
 
 
-def _win32_window_control(args: StrictToolArgs) -> tuple[ActionStatus, str, str]:
+def _win32_window_control(
+    args: StrictToolArgs, catalog: AppIndex | None = None
+) -> tuple[ActionStatus, str, str]:
     assert isinstance(args, WindowControlArgs)
-    try:
-        from pywinauto import Desktop
-
-        windows = Desktop(backend="uia").windows(
-            title_re=f".*{args.title_substring}.*", top_level_only=True
-        )
-        if not windows:
-            return (
-                ActionStatus.FAILED,
-                "window_not_found",
-                f"No window matching '{args.title_substring}'.",
-            )
-        win = windows[0]
-        if args.action == "focus":
-            win.set_focus()
-        elif args.action == "minimize":
-            win.minimize()
-        elif args.action == "maximize":
-            win.maximize()
-        elif args.action == "close":
-            win.close()
-        return (
-            ActionStatus.VERIFIED,
-            f"pywinauto:{args.action}",
-            f"Performed {args.action} on {win.window_text()}.",
-        )
-    except Exception as exc:
-        return (
-            ActionStatus.FAILED,
-            type(exc).__name__,
-            f"Window control failed ({type(exc).__name__}).",
-        )
+    matches = catalog.lookup(args.title_substring) if catalog and args.action != "close" else []
+    return window_action(
+        args.title_substring, args.action, matches[0] if len(matches) == 1 else None
+    )
 
 
 WINDOW_CONTROL_TOOL = ToolSpec(
@@ -262,20 +248,25 @@ def _send_win32_vk(vk_code: int) -> bool:
 
 
 def default_win32_volume_control(action: str, level: int | None = None) -> tuple[bool, str]:
-    """Adjust Windows volume using virtual media keys."""
-    vk_map = {
-        "up": 0xAF,  # VK_VOLUME_UP
-        "down": 0xAE,  # VK_VOLUME_DOWN
-        "mute": 0xAD,  # VK_VOLUME_MUTE
-        "unmute": 0xAD,  # VK_VOLUME_MUTE (toggle)
-    }
-    if action in vk_map:
-        steps = 2 if action in ("up", "down") else 1
-        ok = all(_send_win32_vk(vk_map[action]) for _ in range(steps))
-        return ok, f"vk:{action}"
+    """Set the Windows endpoint and verify the reported state."""
+    from pycaw.pycaw import AudioUtilities
+
+    endpoint = AudioUtilities.GetSpeakers().EndpointVolume
+    if action in ("mute", "unmute"):
+        muted = action == "mute"
+        endpoint.SetMute(int(muted), None)
+        return bool(endpoint.GetMute()) == muted, "endpoint mute"
     if action == "set" and level is not None:
-        return True, f"volume_target={level}%"
-    return False, "unsupported_volume_action"
+        target = level / 100
+    elif action in ("up", "down"):
+        target = max(
+            0.0,
+            min(1.0, endpoint.GetMasterVolumeLevelScalar() + (0.04 if action == "up" else -0.04)),
+        )
+    else:
+        return False, "missing volume level"
+    endpoint.SetMasterVolumeLevelScalar(target, None)
+    return abs(endpoint.GetMasterVolumeLevelScalar() - target) < 0.01, "endpoint volume"
 
 
 def build_volume_control_tool(

@@ -30,7 +30,7 @@ class SoundDeviceCapture:
     @property
     def is_running(self) -> bool:
         with self._lock:
-            return self._running
+            return self._running and bool(getattr(self._stream, "active", True))
 
     @property
     def device(self) -> int | str | None:
@@ -75,7 +75,12 @@ class SoundDeviceCapture:
     def start(self) -> bool:
         with self._lock:
             if self._running and self._stream is not None:
-                return True
+                if getattr(self._stream, "active", True):
+                    return True
+                with suppress(Exception):
+                    self._stream.close()  # type: ignore[attr-defined]
+                self._stream = None
+                self._running = False
             self._last_error = None
             try:
                 import sounddevice as sd

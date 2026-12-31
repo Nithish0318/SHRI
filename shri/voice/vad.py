@@ -107,6 +107,9 @@ class SilenceEndpointDetector:
                     end_of_turn = True
                 self.reset()
 
+        if self._total_samples >= self._max_utterance_samples:
+            end_of_turn = self._speech_samples >= self._min_speech_samples
+            self.reset()
         return VadFrameResult(
             rms=rms,
             is_speech=is_speech,

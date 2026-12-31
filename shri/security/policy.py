@@ -259,19 +259,47 @@ class PermissionPolicyRegistry:
         )
 
 
-def create_default_policy_registry() -> PermissionPolicyRegistry:
+def create_default_policy_registry(
+    trusted_app: Callable[[str], bool] | None = None,
+) -> PermissionPolicyRegistry:
     """Build the default centralized SHRI permission policy registry."""
     reg = PermissionPolicyRegistry()
 
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="desktop_control",
+            display_name="Desktop navigation",
+            description="Open local folders, show desktop and focus visible controls.",
+            category=PermissionCategory.SYSTEM_AND_WINDOWS,
+            default_risk=RiskLevel.LOW_RISK,
+        )
+    )
+    reg.register(
+        ToolPolicyEntry(
+            tool_id="accounting_entry_change",
+            display_name="Edit business records",
+            description="Business entry changes require one-time approval.",
+            category=PermissionCategory.COMMUNICATION_AND_EXTERNAL,
+            default_risk=RiskLevel.HIGH_RISK,
+        )
+    )
     # Level 1 — Low Risk (Auto-execute on explicit user request)
     reg.register(
         ToolPolicyEntry(
             tool_id="launch_app",
             display_name="Open Trusted Applications",
-            description="Launch allowlisted applications like Chrome, Calculator or Notepad.",
+            description="Open installed applications through the local index.",
             category=PermissionCategory.APPS_AND_WEB,
             default_risk=RiskLevel.LOW_RISK,
-            evaluator=_evaluate_launch_app,
+            evaluator=lambda args, target: (
+                PolicyEvaluation(
+                    risk=RiskLevel.LOW_RISK,
+                    scope_key="launch_app:" + str(args.get("app_id")),
+                    reason="Launch trusted installed app without arguments.",
+                )
+                if trusted_app and trusted_app(str(args.get("app_id")))
+                else _evaluate_launch_app(args, target)
+            ),
         )
     )
     reg.register(

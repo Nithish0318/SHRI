@@ -16,10 +16,15 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
 
     ctx = create_app_context()
     app = QApplication.instance() or QApplication(sys.argv)
+    if not smoke_close:
+        ctx.app_index.refresh()
+        app_refresh = QTimer(app)
+        app_refresh.timeout.connect(ctx.app_index.refresh)
+        app_refresh.start(300000)
     tray_available = QSystemTrayIcon.isSystemTrayAvailable()
 
     from shri.config.settings import AppearanceSettings, Settings
-    from shri.core.models import UserRequest
+    from shri.core.models import RequestOrigin, UserRequest
     from shri.providers.gemini import GeminiApiProvider
     from shri.providers.openai_api import OpenAiApiProvider
     from shri.ui.main_window import MainWindow
@@ -43,15 +48,22 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
                 mic_muted=ctx.controller.permissions.microphone_muted,
             )
 
-    def route_request(req: UserRequest, provider_id: str) -> str:
-        routed = asyncio.run(
+    from shri.application.routing import RoutedReply
+
+    def route_result(req: UserRequest, provider_id: str) -> RoutedReply:
+        return asyncio.run(
             ctx.router.route(
                 req,
                 selected_provider_id=provider_id,
-                approval_callback=getattr(window, "approve_ticket_from_worker", None),
+                approval_callback=ctx.voice_service.confirm
+                if req.origin == RequestOrigin.SPOKEN
+                else getattr(window, "approve_ticket_from_worker", None),
                 paid_api_enabled=ctx.settings.paid_api_enabled,
             )
         )
+
+    def route_request(req: UserRequest, provider_id: str) -> str:
+        routed = route_result(req, provider_id)
         if routed.budget_warning:
             return f"{routed.reply_text}\n[{routed.budget_warning}]"
         return routed.reply_text
@@ -115,6 +127,13 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
         setter = getattr(prov, "set_model", None)
         if callable(setter):
             setter(model_id)
+
+    def manage_apps() -> None:
+        from shri.ui.application_manager import ApplicationManager
+
+        manager = ApplicationManager(ctx.app_index, window)
+        manager.exec()
+        manager.deleteLater()
 
     def show_window() -> None:
         if window is not None:
@@ -200,7 +219,7 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
                 ctx.voice_service.start_listening()
 
         def _on_classic_transcript(u: str, r: str, _p: str) -> None:
-            w._transcript.append(f"<b>{ctx.settings.owner}:</b> {u}")
+            w.spoken_input.emit(f"{ctx.settings.owner}: {u}")
             w.reply_ready.emit(r)
 
         w = MainWindow(
@@ -221,12 +240,16 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
             on_chatgpt_disconnect=chatgpt_disconnect,
             on_get_usage_summary=get_usage_summary,
             on_toggle_mic_callback=_toggle_classic_mic,
+            on_manage_apps=manage_apps,
             initial_oauth_status=oauth_status_str,
         )
+        w.spoken_input.connect(w._transcript.append)
         ctx.voice_service.bind_callbacks(
             get_settings=lambda: ctx.settings,
-            on_route_spoken=lambda req: route_request(req, ctx.settings.provider),
+            on_route_spoken=lambda req: route_result(req, ctx.settings.provider),
             on_transcript_event=_on_classic_transcript,
+            approval_callback=w.approve_ticket_from_worker,
+            on_error=lambda _err: w.refresh_requested.emit(),
         )
         w.refresh_badges()
         return w
@@ -280,6 +303,7 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
             event_bus=ctx.event_bus,
             on_quit_requested=do_quit,
             on_fallback_classic=_fallback_to_classic,
+            on_manage_apps=manage_apps,
             tray_available=tray_available,
             dist_dir=dist_dir,
         )
@@ -296,7 +320,7 @@ def _run_gui(smoke_close: bool = False, use_classic: bool = False) -> int:
 
         ctx.voice_service.bind_callbacks(
             get_settings=lambda: ctx.settings,
-            on_route_spoken=lambda req: route_request(req, ctx.settings.provider),
+            on_route_spoken=lambda req: route_result(req, ctx.settings.provider),
             on_audio_levels=presenter.set_audio_levels,
             on_transcript_event=_on_voice_transcript,
             on_error=_on_voice_error,

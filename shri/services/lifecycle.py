@@ -90,6 +90,12 @@ class AssistantController:
             self._active_tokens.append(token)
         return token
 
+    def finish_request(self, token: CancellationToken) -> None:
+        """Drop completed requests from long-lived hands-free sessions."""
+        with self._lock:
+            if token in self._active_tokens:
+                self._active_tokens.remove(token)
+
     def stop_all(self, reason: str = "user_stop_all") -> int:
         """Invalidate approvals, cancel active tasks, mute mic, and turn monitoring off."""
         with self._lock:

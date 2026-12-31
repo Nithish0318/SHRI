@@ -74,7 +74,8 @@ class Settings(BaseModel):
     tts_volume: float = Field(default=0.9, ge=0.0, le=1.0)
     tts_pitch: int = Field(default=0, ge=-10, le=10)
     tts_female_only: bool = True
-    voice_idle_timeout_seconds: int = Field(default=120, ge=10, le=600)
+    voice_timeout_version: int = 2
+    voice_idle_timeout_seconds: int = Field(default=0, ge=0, le=600)
     tinyasr_dll_path: str | None = None
     tinyasr_model_dir: str | None = None
     gemini_live_enabled: bool = False
@@ -132,6 +133,10 @@ class SettingsStore:
         if not isinstance(raw, dict):
             raise ValueError("settings.json must contain a JSON object")
         merged = {**defaults, **raw}
+        # Only migrate the previous factory timeout. Explicit values saved by
+        # the new Settings panel (including 120 seconds) carry the version.
+        if "voice_timeout_version" not in raw and raw.get("voice_idle_timeout_seconds") == 120:
+            merged["voice_idle_timeout_seconds"] = 0
         # Safely migrate or recover corrupted appearance settings without losing other preferences.
         if "appearance" in merged:
             try:

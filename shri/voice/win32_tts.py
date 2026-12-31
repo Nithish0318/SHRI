@@ -98,7 +98,7 @@ class WindowsSapiTts:
     @staticmethod
     def _co_init() -> None:
         try:
-            import pythoncom  # type: ignore[import-untyped]
+            import pythoncom
 
             pythoncom.CoInitialize()
         except Exception:
@@ -384,6 +384,9 @@ class WindowsSapiTts:
             except Exception:
                 # Fallback to direct SAPI speaker playback (SVSFlagsAsync = 1)
                 voice.Speak(payload, speak_flags | 1)
+                while not voice.WaitUntilDone(50):
+                    if self._stop_event.is_set():
+                        return False
                 return True
         except Exception:
             return False

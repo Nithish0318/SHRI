@@ -1,6 +1,7 @@
 """A dedicated Playwright session owned by the foreground executor."""
 
 import re
+import time
 from typing import Any
 from urllib.parse import quote_plus
 
@@ -15,6 +16,7 @@ from shri.tools.windows import default_win32_media_control, default_win32_volume
 class VideoArgs(StrictToolArgs):
     """Search and play one YouTube video by artist, title or keywords."""
 
+    first: bool = False
     query: str = Field(min_length=1, max_length=400)
 
 
@@ -66,7 +68,7 @@ class YouTube:
             VideoArgs,
             RiskLevel.LOW_RISK,
             "media_audio",
-            60,
+            85,
             lambda args: f"Search and play on YouTube: {args.model_dump()['query']}",
             self.execute,
         )
@@ -99,16 +101,28 @@ class YouTube:
             results = links.evaluate_all(
                 "els=>els.slice(0,12).map(a=>({href:a.getAttribute('href')||'',title:a.innerText}))"
             )
-            video, title = select_video(args.query, results)
-            page.goto("https://www.youtube.com/watch?v=" + video, wait_until="domcontentloaded")
+            video, title = select_video(args.query, results[:1] if args.first else results)
+            # Use a user gesture on the matching result so normal autoplay policy applies.
+            page.locator(
+                f'ytd-video-renderer a#video-title[href^="/watch?v={video}"]'
+            ).first.click()
+            page.wait_for_url(f"https://www.youtube.com/watch?v={video}*", wait_until="commit")
             self.video_id = video
             if not self.active():
                 raise ValueError
-            page.wait_for_function(
-                "()=>document.querySelector('#movie_player video.html5-main-video')"
-                " && !document.querySelector('.ad-showing')",
-                timeout=12000,
-            )
+            page.wait_for_selector("#movie_player video.html5-main-video", state="attached")
+            # Only use the normal Skip button when YouTube offers it.
+            deadline = time.monotonic() + 35
+            while page.locator("#movie_player.ad-showing").count():
+                if time.monotonic() >= deadline or not self.active():
+                    raise TimeoutError
+                skip = page.locator(
+                    "#movie_player .ytp-skip-ad-button:visible, "
+                    "#movie_player .ytp-ad-skip-button:visible"
+                ).first
+                if skip.is_visible():
+                    skip.click(timeout=1500)
+                page.wait_for_timeout(500)
             button = page.locator(".ytp-play-button")
             if (
                 page.evaluate(
@@ -143,8 +157,7 @@ class YouTube:
     def _control(self, action: str, timeout: int) -> tuple[bool, str]:
         try:
             self.page.wait_for_function(
-                "()=>document.querySelector('#movie_player video.html5-main-video')"
-                " && !document.querySelector('.ad-showing')",
+                "()=>document.querySelector('#movie_player video.html5-main-video')",
                 timeout=2000,
             )
             start = self.page.evaluate(
@@ -155,7 +168,7 @@ class YouTube:
             self.page.wait_for_function(
                 """([pause,start])=>{
                 const v=document.querySelector('#movie_player video.html5-main-video');
-                return v && !document.querySelector('.ad-showing') && (pause?v.paused:
+                return v && (pause?v.paused: !document.querySelector('.ad-showing') &&
                 !v.paused && !v.ended && v.readyState>=3 && v.currentTime>start+0.35)}""",
                 arg=[action == "pause", start],
                 timeout=timeout,

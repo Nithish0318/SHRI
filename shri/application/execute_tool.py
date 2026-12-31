@@ -27,13 +27,16 @@ class ToolExecutor:
         target_resolver: TargetResolver | None = None,
         permission_manager: PermissionManager | None = None,
         cleanup: Callable[[], None] | None = None,
+        initialize: Callable[[], None] | None = None,
     ) -> None:
         self._cleanup = cleanup
         self._registry = registry
         self._broker = broker
         self._target_resolver = target_resolver or (lambda: "local_desktop")
         self._permission_manager = permission_manager or PermissionManager(broker=broker)
-        self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shri-fg-tool")
+        self._executor = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="shri-fg-tool", initializer=initialize
+        )
 
     @property
     def permission_manager(self) -> PermissionManager:

@@ -245,6 +245,13 @@ export class StudioTransport {
     return parseBridgeResponse(await Promise.resolve(this.bridge.updateGeneralSettings(JSON.stringify(payload))));
   }
 
+  async manageApps(): Promise<BridgeResult> {
+    if (!this.bridge?.manageApps) {
+      return { ok: false, error: "Open SHRI on Windows to manage installed applications." };
+    }
+    return parseBridgeResponse(await Promise.resolve(this.bridge.manageApps()));
+  }
+
   async updateVoiceSettings(payload: Record<string, unknown>): Promise<BridgeResult> {
     if (!this.bridge?.updateVoiceSettings) {
       return { ok: false, error: "Bridge not connected" };

@@ -20,7 +20,7 @@
   "tts_volume": 0.9,
   "tts_pitch": 0,
   "tts_female_only": true,
-  "voice_idle_timeout_seconds": 120,
+  "voice_idle_timeout_seconds": 0,
   "tinyasr_dll_path": null,
   "tinyasr_model_dir": null,
   "gemini_live_enabled": false,

@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from PySide6.QtCore import Signal
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
     QLabel,
+    QMainWindow,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -45,7 +47,10 @@ class PermissionDialog(QDialog):
         preview.setWordWrap(True)
         layout.addWidget(preview)
 
-        scope_line = f"Scope: {ticket.scope_key or ticket.tool_id} | Source: {ticket.source} | Target: {ticket.target}"
+        scope_line = (
+            f"Scope: {ticket.scope_key or ticket.tool_id} | "
+            f"Source: {ticket.source} | Target: {ticket.target}"
+        )
         meta = QLabel(scope_line)
         meta.setStyleSheet("color: #8B949E; font-size: 11px;")
         meta.setWordWrap(True)
@@ -85,3 +90,44 @@ class PermissionDialog(QDialog):
             self.accept()
         else:
             self.reject()
+
+
+class ApprovalWindow(QMainWindow):
+    """Marshal worker requests to the UI thread, preserving denial and grant scope."""
+
+    _approval_requested = Signal(object, object, object)
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._force_quit = False
+        self._approval_requested.connect(self._on_worker_approval_requested)
+
+    def _approve_ticket(self, ticket: ApprovalTicket) -> PermissionDecision:
+        return PermissionDecision.DENY
+
+    def _on_worker_approval_requested(
+        self, ticket: ApprovalTicket, done_event: object, result_box: list[PermissionDecision]
+    ) -> None:
+        import threading
+
+        assert isinstance(done_event, threading.Event)
+        try:
+            result_box.append(self._approve_ticket(ticket))
+        except Exception:
+            result_box.append(PermissionDecision.DENY)
+        finally:
+            done_event.set()
+
+    def approve_ticket_from_worker(self, ticket: ApprovalTicket) -> PermissionDecision:
+        """Thread-safe approval prompt for background voice commands."""
+        import threading
+
+        done_event = threading.Event()
+        result_box: list[PermissionDecision] = []
+        self._approval_requested.emit(ticket, done_event, result_box)
+        for _ in range(1200):
+            if self._force_quit:
+                break
+            if done_event.wait(timeout=0.1):
+                return result_box[0] if result_box else PermissionDecision.DENY
+        return PermissionDecision.DENY

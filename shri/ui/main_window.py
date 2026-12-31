@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QMainWindow,
     QMessageBox,
     QPushButton,
     QTabWidget,
@@ -29,16 +28,18 @@ from shri.security.policy import PermissionDecision
 from shri.services.lifecycle import AssistantController
 from shri.ui.styles.tokens import DARK_CYAN_QSS
 from shri.ui.views.dashboard_views import MemoryView, PrivacySettingsView, UsageView
-from shri.ui.widgets.permission_dialog import PermissionDialog
+from shri.ui.widgets.permission_dialog import ApprovalWindow, PermissionDialog
 from shri.ui.widgets.provider_selector import ProviderSelector
 from shri.ui.widgets.status_badge import StatusBadge
 
 
-class MainWindow(QMainWindow):
+class MainWindow(ApprovalWindow):
     """Compact dark-cyan SHRI window forwarding intents to local and routed intelligence."""
 
     state_updated = Signal(str)
     reply_ready = Signal(str)
+    spoken_input = Signal(str)
+    refresh_requested = Signal()
 
     def __init__(
         self,
@@ -59,6 +60,7 @@ class MainWindow(QMainWindow):
         on_chatgpt_signin: Callable[[], str] | None = None,
         on_chatgpt_disconnect: Callable[[], str] | None = None,
         on_get_usage_summary: Callable[[], str] | None = None,
+        on_manage_apps: Callable[[], None] | None = None,
         on_toggle_mic_callback: Callable[[bool], None] | None = None,
         initial_oauth_status: str = "Not connected",
     ) -> None:
@@ -73,6 +75,7 @@ class MainWindow(QMainWindow):
         self._force_quit = False
         self._bg_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="shri-ui-route")
         self.reply_ready.connect(self._append_provider_reply)
+        self.refresh_requested.connect(self.refresh_badges)
 
         self.setWindowTitle("SHRI — Windows Desktop Assistant")
         self.setMinimumSize(680, 480)
@@ -153,6 +156,10 @@ class MainWindow(QMainWindow):
             ),
             "Privacy & Settings",
         )
+        if on_manage_apps:
+            apps_button = QPushButton("Application Manager")
+            apps_button.clicked.connect(on_manage_apps)
+            header.addWidget(apps_button)
         root.addWidget(tabs, stretch=1)
 
         # Input row
@@ -219,7 +226,7 @@ class MainWindow(QMainWindow):
             req,
             approval_callback=self._approve_ticket,
             allow_ambiguous_clarification=(provider_id == "local_commands"),
-            defer_playback=self._on_route_request is not None,
+            defer_desktop=self._on_route_request is not None,
         )
         if (
             resp.handled_locally
@@ -239,6 +246,8 @@ class MainWindow(QMainWindow):
         self._bg_executor.submit(_worker)
 
     def _trigger_stop_all(self) -> None:
+        if self._on_toggle_mic_callback:
+            self._on_toggle_mic_callback(True)
         self._controller.stop_all("emergency_shortcut")
         self.refresh_badges()
         self._transcript.append("<i>[Stopped all active tasks, cleared approvals, mic muted.]</i>")
